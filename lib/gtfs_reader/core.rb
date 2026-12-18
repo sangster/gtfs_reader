@@ -57,7 +57,9 @@ module GtfsReader
 
   # Read the named source, passing its rows to the source's handlers.
   #
-  # Unless the +verbose+ setting is on, nothing is logged while doing so.
+  # Unless the +verbose+ setting is on, only warnings and errors are logged
+  # while doing so, such as the duplicate values found by
+  # +check_unique :warn+.
   #
   # @param name [Symbol] the name of the source to read
   # @return [void]
@@ -83,7 +85,7 @@ module GtfsReader
     updater.update
     Log.info { "Finished updating #{Log.color(name, :green)}" }
   rescue SkipSourceError => e
-    Log.warn do
+    Log.info do
       message = e.message == e.class.name ? '' : ": #{e.message}"
       "#{Log.color('Skipping', :red)} #{Log.color(name, :yellow)}#{message}"
     end
@@ -96,13 +98,15 @@ module GtfsReader
   def source_updater(name)
     source = config.sources[name] or raise UnknownSourceError, "No source named '#{name}'"
 
-    SourceUpdater.new(name, source, parse: !config.skip_parsing, hash: config.return_hashes ? true : false)
+    SourceUpdater.new(name, source, parse: !config.skip_parsing,
+                                    hash: config.return_hashes ? true : false,
+                                    check_unique: config.check_unique || false)
   end
 
   # @return [Configuration] a new configuration, with GtfsReader's settings
   def create_config
     Configuration.new.tap do |cfg|
-      cfg.parameter(:verbose, :skip_parsing, :return_hashes)
+      cfg.parameter(:verbose, :skip_parsing, :return_hashes, :check_unique)
       cfg.block_parameter(:sources, Config::Sources)
       cfg.block_parameter(:feed_definition, Config::FeedDefinition)
     end

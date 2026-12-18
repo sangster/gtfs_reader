@@ -140,8 +140,7 @@ RSpec.describe GtfsReader::SourceUpdater do
 
     it 'raises HttpError when the download fails' do
       stub_request(:get, url).to_return(status: 500)
-      expect { updater.download_source }.to raise_error GtfsReader::HttpError
-      expect(log_output.string).to include('HTTP 500')
+      expect { updater.download_source }.to raise_error GtfsReader::HttpError, /HTTP 500/
     end
   end
 
@@ -275,6 +274,56 @@ RSpec.describe GtfsReader::SourceUpdater do
     it 'reads the multibyte characters' do
       updater.update
       expect(rows[:routes].first).to eq ['Chácara Maria Trindade - Terminal Jd. Britania']
+    end
+  end
+
+  describe 'checking unique values' do
+    subject(:updater) { described_class.new(:dupes, source, check_unique:) }
+
+    let(:check_unique) { :raise }
+    let(:source) do
+      files = fixture_files('sample-feed')
+      files['stops.txt'] += "BULLFROG,Bullfrog Again,,36.88,-116.81,,,,,\n"
+      collected = rows
+      GtfsReader::Config::Source.new(:dupes).tap do |src|
+        src.path(build_zip(files))
+        src.handlers do
+          agency { |row| collected[:agency] << row }
+          stops { |row| collected[:stops] << row }
+        end
+      end
+    end
+
+    it 'raises before any rows are given to the handlers' do
+      expect do
+        updater.update
+      end.to raise_error GtfsReader::DuplicateValueError, /stops.txt: duplicate stop_id "BULLFROG"/
+      expect(rows).to be_empty
+    end
+
+    context 'when check_unique is :warn' do
+      let(:check_unique) { :warn }
+
+      it 'logs the duplicate and reads every row' do
+        updater.update
+        expect(log_output.string).to include('duplicate stop_id "BULLFROG" on line 7 (first seen on line 4)')
+        expect(rows[:stops].size).to eq 6
+      end
+    end
+
+    context 'when check_unique is off' do
+      let(:check_unique) { false }
+
+      it 'does not read the files an extra time' do
+        allow(GtfsReader::FileReader).to receive(:new).and_call_original
+        updater.update
+        expect(GtfsReader::FileReader).not_to have_received(:new).with(anything, anything,
+                                                                       hash_including(check_unique: anything))
+      end
+    end
+
+    it 'rejects an invalid mode immediately' do
+      expect { described_class.new(:dupes, source, check_unique: :yes) }.to raise_error ArgumentError
     end
   end
 end

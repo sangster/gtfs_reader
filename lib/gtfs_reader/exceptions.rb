@@ -52,6 +52,43 @@ module GtfsReader
     end
   end
 
+  # Raised when a value is repeated in a column marked as
+  # {Config::Column#unique? unique}, if the +check_unique+ setting is +:raise+.
+  #
+  # Line numbers count the header row as line 1, and each row as one line, even
+  # if a quoted value in it contains line breaks.
+  class DuplicateValueError < FileReaderError
+    # @return [String] the name of the file containing the duplicate
+    attr_reader :filename
+
+    # @return [Symbol] the name of the column containing the duplicate
+    attr_reader :column
+
+    # @return [String] the duplicated value
+    attr_reader :value
+
+    # @return [Integer] the line number of the duplicate
+    attr_reader :line
+
+    # @return [Integer] the line number where the value first appeared
+    attr_reader :first_line
+
+    # @param filename [String] the name of the file containing the duplicate
+    # @param column [Symbol] the name of the column containing the duplicate
+    # @param value [String] the duplicated value
+    # @param line [Integer] the line number of the duplicate
+    # @param first_line [Integer] the line number where the value first
+    #   appeared
+    def initialize(filename:, column:, value:, line:, first_line:)
+      @filename = filename
+      @column = column
+      @value = value
+      @line = line
+      @first_line = first_line
+      super("#{filename}: duplicate #{column} #{value.inspect} on line #{line} (first seen on line #{first_line})")
+    end
+  end
+
   # Classes which configure the feeds GtfsReader reads, and how it reads them.
   module Config
     # Raised when a {Source} is configured incorrectly.

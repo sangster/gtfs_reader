@@ -19,6 +19,12 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 - =GtfsReader.reset_config!=, ~GtfsReader::Log.logger=~,
   ~GtfsReader::Log.colorize=~, =Config::Sources#names=,
   =Config::FileDefinition#column_names=, and =FileRow#to_h=.
+- A =check_unique= setting, which checks that columns marked =unique= don't
+  repeat a value, before any rows are given to handlers. =:warn= logs each
+  duplicate; =:raise= raises the new =GtfsReader::DuplicateValueError=. It's
+  off by default, since it reads the checked files twice and holds their
+  unique values in memory. =FileReader.new= and =SourceUpdater.new= accept the
+  same option as the =check_unique:= keyword argument.
 - =GtfsReader::ParserRecursionError=, raised when a column's parser refers back
   to its own column, directly or through other columns' parsers.
 - The default feed definition now covers the whole GTFS Schedule reference
@@ -65,8 +71,11 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
   =route_long_name=, =arrival_time=, =departure_time=, =stop_id= (in
   =stop_times.txt=), and =from_stop_id= and =to_stop_id= (in =transfers.txt=).
   Newly required: =start_date= and =end_date= in =calendar.txt=.
-- The =unique= column option is documented as informational only. It was
-  never checked.
+- Unless =verbose= is on, updates now log warnings and errors, instead of
+  nothing at all. To keep routine updates quiet, messages about files without
+  handlers, missing ETags, and skipped sources are now logged at =INFO= level,
+  and a failed download is no longer logged before its error is raised.
+  =Log.quiet= now discards only messages below =WARN=.
 - Every error class now descends from =GtfsReader::GtfsError=.
 - ~Log.level=~ raises =ArgumentError=, rather than =RuntimeError=, for an
   unknown level.

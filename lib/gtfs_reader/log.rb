@@ -72,7 +72,7 @@ module GtfsReader
       # @param args [Array] passed to the logger's method for +level+
       # @return [nil]
       def log(level, *args, &)
-        logger.public_send(level, *args, &)
+        logger.public_send(level, *args, &) unless quiet? && LEVELS.fetch(level) < ::Logger::WARN
         nil
       end
 
@@ -105,16 +105,22 @@ module GtfsReader
         logger.level
       end
 
-      # Silence the logger for the duration of the given block.
+      # Discard messages below +WARN+ level for the duration of the given
+      # block, so only warnings and errors are logged.
       #
-      # @yield the block to run without logging
+      # @yield the block to run quietly
       # @return [Object] the block's return value
       def quiet
-        old_logger = @logger
-        @logger = ::Logger.new(nil)
+        was_quiet = @quiet
+        @quiet = true
         yield
       ensure
-        @logger = old_logger
+        @quiet = was_quiet
+      end
+
+      # @return [Boolean] if the logger is within a {quiet} block
+      def quiet?
+        @quiet ? true : false
       end
 
       # @param value [Boolean] whether to wrap log messages in ANSI colour

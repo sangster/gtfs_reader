@@ -59,20 +59,43 @@ RSpec.describe GtfsReader::Log do
   end
 
   describe '.quiet' do
-    it 'silences the logger within the block' do
-      log.quiet { log.error('hidden') }
+    it 'discards messages below WARN within the block' do
+      log.quiet do
+        log.debug('hidden')
+        log.info('hidden')
+      end
       expect(log_output.string).to be_empty
     end
 
-    it 'restores the logger afterwards' do
+    it 'keeps warnings and errors within the block' do
+      log.quiet do
+        log.warn('a warning')
+        log.error('an error')
+      end
+      expect(log_output.string).to include('a warning', 'an error')
+    end
+
+    it 'is quiet? only within the block' do
+      expect([log.quiet { log.quiet? }, log.quiet?]).to eq [true, false]
+    end
+
+    it 'stays quiet after a nested block' do
+      log.quiet do
+        log.quiet { nil }
+        log.info('hidden')
+      end
+      expect(log_output.string).to be_empty
+    end
+
+    it 'logs everything again afterwards' do
       log.quiet { nil }
-      log.error('shown')
+      log.info('shown')
       expect(log_output.string).to include('shown')
     end
 
-    it 'restores the logger after an error' do
+    it 'logs everything again after an error' do
       expect { log.quiet { raise 'boom' } }.to raise_error('boom')
-      log.error('shown')
+      log.info('shown')
       expect(log_output.string).to include('shown')
     end
 

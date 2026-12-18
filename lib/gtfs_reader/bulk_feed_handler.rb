@@ -59,7 +59,7 @@ module GtfsReader
     # @return [nil]
     def handle_file(filename, reader)
       unless handler?(filename)
-        Log.warn { "No handler registered for #{Log.color(filename, :red)}.txt" }
+        Log.info { "No handler registered for #{Log.color(filename, :red)}.txt" }
         return
       end
 

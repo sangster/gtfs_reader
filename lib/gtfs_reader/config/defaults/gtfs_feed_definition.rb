@@ -16,8 +16,10 @@ module GtfsReader
       # required") are optional, so feeds which legitimately omit them can still
       # be read.
       #
-      # Columns which are a file's primary key are marked +unique+. This is
-      # informational only: GtfsReader does not check it.
+      # Columns which are a file's primary key are marked +unique+. This is only
+      # checked if the +check_unique+ setting is enabled. Composite primary keys
+      # (like +trip_id+ and +stop_sequence+ in +stop_times.txt+) are not marked,
+      # or checked.
       #
       # Enumerated values are parsed to symbols. Values the reference doesn't
       # define become +nil+, unless the reference gives an empty value a

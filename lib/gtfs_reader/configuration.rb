@@ -11,6 +11,11 @@ module GtfsReader
   #   skipping the column parsers in the feed definition (default: off)
   # - +return_hashes+ [Boolean] give handlers each row as a +Hash+ of column
   #   names to values, rather than as an +Array+ of values (default: off)
+  # - +check_unique+ [false, :warn, :raise] check that values in columns
+  #   marked {Config::Column#unique? unique} are not repeated, before any rows
+  #   are given to handlers. +:warn+ logs each duplicate; +:raise+ raises
+  #   {DuplicateValueError}. This costs an extra read of the files with unique
+  #   columns, and memory for every value in those columns. (default: off)
   # - +sources+ [Config::Sources] the GTFS feeds to read
   # - +feed_definition+ [Config::FeedDefinition] a feed definition. Note that
   #   each {Config::Source} has its own {Config::Source#feed_definition}, which

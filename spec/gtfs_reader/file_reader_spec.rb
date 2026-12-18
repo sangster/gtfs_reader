@@ -144,4 +144,60 @@ RSpec.describe GtfsReader::FileReader do
 
     it { expect(reader.first).to eq(ha: :one) }
   end
+
+  describe 'checking unique values' do
+    let(:definition) do
+      GtfsReader::Config::FileDefinition.new(:stops).tap do |d|
+        d.col :stop_id, unique: true
+        d.col :code, unique: true
+        d.col :name
+      end
+    end
+    let(:data) { "stop_id,name\nA,first\nB,same\nA,again\n" }
+
+    it 'does not check by default' do
+      expect(reader.to_a.size).to eq 3
+    end
+
+    context 'when check_unique is :raise' do
+      let(:opts) { { check_unique: :raise } }
+
+      it 'raises at the repeated value, with its line numbers' do
+        expect { reader.to_a }.to raise_error(GtfsReader::DuplicateValueError) { |e|
+          expect(e).to have_attributes(filename: 'stops.txt', column: :stop_id, value: 'A', line: 4, first_line: 2)
+        }
+      end
+
+      it 'gives rows before the duplicate' do
+        expect([reader.shift, reader.shift].map { |r| r[:stop_id] }).to eq %w[A B]
+      end
+
+      it 'does not check unique columns which are missing from the file' do
+        expect(log_output.string).not_to include('code')
+      end
+
+      context 'with a quoted value spanning several lines' do
+        let(:data) { %(stop_id,name\nA,"multi\nline"\nA,x\n) }
+
+        it 'reports the record number, counting the header as 1' do
+          expect { reader.to_a }.to raise_error(GtfsReader::DuplicateValueError) { |e| expect(e.line).to eq 3 }
+        end
+      end
+    end
+
+    context 'when check_unique is :warn' do
+      let(:opts) { { check_unique: :warn } }
+
+      it 'reads every row and logs the duplicate' do
+        expect(reader.to_a.size).to eq 3
+        expect(log_output.string).to include('stops.txt: duplicate stop_id "A" on line 4 (first seen on line 2)')
+      end
+    end
+
+    context 'when check_unique is invalid' do
+      let(:opts) { { check_unique: true } }
+
+      it { expect { reader }.to raise_error ArgumentError, /check_unique/ }
+    end
+  end
 end

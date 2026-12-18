@@ -21,8 +21,8 @@ module GtfsReader
       # @option opts [Boolean] :required (false) if this column is required to
       #   appear in the file
       # @option opts [Boolean] :unique (false) if values in this column are
-      #   expected to be unique among all rows in the file. This is
-      #   informational only: GtfsReader does not check it.
+      #   expected to be unique among all rows in the file. This is only
+      #   checked if the +check_unique+ setting is enabled.
       # @yield (see #parser)
       # @yieldparam (see #parser)
       def initialize(name, **opts, &parser)
@@ -53,8 +53,8 @@ module GtfsReader
         options[:required] ? true : false
       end
 
-      # @note This is informational only: GtfsReader does not check that values
-      #   are unique.
+      # @note This is only checked if the +check_unique+ setting is enabled.
+      #   See {UniqueValueCheck}.
       # @return [Boolean] if values in this column are expected to be unique
       #   among all rows in the file
       def unique?

@@ -27,6 +27,7 @@ companion Rails engine, [[https://github.com/sangster/gtfs_engine][gtfs_engine]]
   - [[#sources][Sources]]
   - [[#handlers][Handlers]]
   - [[#settings][Settings]]
+  - [[#checking-unique-values][Checking unique values]]
   - [[#skipping-feeds-you-have-already-read][Skipping feeds you have already read]]
   - [[#custom-feed-definitions][Custom feed definitions]]
   - [[#reading-a-single-file][Reading a single file]]
@@ -177,13 +178,39 @@ Set these within =GtfsReader.config=:
 
 | Setting         | Default | Description                                                                    |
 |-----------------+---------+--------------------------------------------------------------------------------|
-| =verbose=       | off     | Log progress while reading. Otherwise nothing is logged during an update.      |
+| =verbose=       | off     | Log progress while reading. Otherwise only warnings and errors are logged.     |
 | =return_hashes= | off     | Give rows as a =Hash= of column names to values, rather than an =Array=.       |
 | =skip_parsing=  | off     | Give each column's raw =String= value, skipping the feed definition's parsers. |
+| =check_unique=  | off     | Check for repeated values in unique columns. See [[#checking-unique-values][below]].                        |
 
 When rows are arrays, their values are in the order of the file's columns, given
 to =bulk= callbacks as =columns=. Only columns in the [[#custom-feed-definitions][feed definition]] are
 included.
+
+** Checking unique values
+
+Some columns are marked as unique in the feed definition: in the default
+definition, these are the files' primary keys, like =stop_id= in =stops.txt=.
+GTFS Reader doesn't check them unless you ask it to:
+
+#+begin_src ruby
+  GtfsReader.config do
+    check_unique :warn  # Log each repeated value, and carry on
+    # check_unique :raise # Or, fail with GtfsReader::DuplicateValueError
+  end
+#+end_src
+
+Each file with unique columns is read in full, and checked, before any rows are
+given to your handlers. So with =:raise=, a feed with duplicates is rejected
+before any of it is processed. Checking means reading those files twice, and
+holding every value of their unique columns in memory while each file is
+checked.
+
+Empty values are not checked, since some unique columns (like =agency_id=) may
+be left empty. Primary keys made of several columns, like =trip_id= and
+=stop_sequence= in =stop_times.txt=, are not checked.
+
+Warnings are logged even when =verbose= is off.
 
 ** Skipping feeds you have already read
 
@@ -262,8 +289,8 @@ own definition:
 #+end_src
 
 Columns may also be marked =unique: true=, meaning their values are expected to
-be unique among the file's rows (the default definition marks primary keys this
-way). This is informational only: GTFS Reader does not check it.
+be unique among the file's rows. This is only checked if you enable
+[[#checking-unique-values][check_unique]].
 
 A few rules apply to parsers:
 
@@ -293,7 +320,8 @@ you already have:
 
 ** Logging
 
-GTFS Reader logs to =$stderr=, in colour when it is a terminal. Use your own
+GTFS Reader logs to =$stderr=, in colour when it is a terminal. Unless the
+=verbose= setting is on, only warnings and errors are logged. Use your own
 logger with:
 
 #+begin_src ruby
@@ -306,17 +334,18 @@ logger with:
 
 Every error raised by GTFS Reader is a =GtfsReader::GtfsError=:
 
-| Error                                       | Raised when                                            |
-|---------------------------------------------+--------------------------------------------------------|
-| =GtfsReader::UnknownSourceError=            | updating a source which hasn't been configured         |
-| =GtfsReader::HttpError=                     | a remote feed can't be downloaded                      |
-| =GtfsReader::RequiredFilenamesMissing=      | a feed lacks a required file                           |
-| =GtfsReader::RequiredColumnsMissing=        | a file lacks a required column                         |
-| =GtfsReader::ParserRecursionError=          | a column's parser refers back to itself                |
-| =GtfsReader::HandlerMissingError=           | a bulk handler has no =bulk= callback                  |
-| =GtfsReader::Config::SourceDefinitionError= | a source is misconfigured (e.g. both =url= and =path=) |
-| =GtfsReader::Config::FileDefinitionError=   | a feed definition is misconfigured                     |
-| =GtfsReader::SkipSourceError=               | /you/ raise it, to skip a source (see above)           |
+| Error                                       | Raised when                                                 |
+|---------------------------------------------+-------------------------------------------------------------|
+| =GtfsReader::UnknownSourceError=            | updating a source which hasn't been configured              |
+| =GtfsReader::HttpError=                     | a remote feed can't be downloaded                           |
+| =GtfsReader::RequiredFilenamesMissing=      | a feed lacks a required file                                |
+| =GtfsReader::RequiredColumnsMissing=        | a file lacks a required column                              |
+| =GtfsReader::DuplicateValueError=           | a unique column repeats a value, with =check_unique :raise= |
+| =GtfsReader::ParserRecursionError=          | a column's parser refers back to itself                     |
+| =GtfsReader::HandlerMissingError=           | a bulk handler has no =bulk= callback                       |
+| =GtfsReader::Config::SourceDefinitionError= | a source is misconfigured (e.g. both =url= and =path=)      |
+| =GtfsReader::Config::FileDefinitionError=   | a feed definition is misconfigured                          |
+| =GtfsReader::SkipSourceError=               | /you/ raise it, to skip a source (see above)                |
 
 * Development
 

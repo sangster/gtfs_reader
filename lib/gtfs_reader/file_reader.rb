@@ -2,6 +2,7 @@
 
 require 'csv'
 require_relative 'file_row'
+require_relative 'unique_value_check'
 
 module GtfsReader
   # Options for parsing the CSV files in a feed.
@@ -46,9 +47,14 @@ module GtfsReader
     #   logged, against the definition
     # @param hash [Boolean] if rows should be returned as a +Hash+, rather
     #   than an +Array+
+    # @param check_unique [false, :warn, :raise] whether to check, as rows
+    #   are read, that the values of the definition's
+    #   {Config::Column#unique? unique} columns are not repeated. See
+    #   {UniqueValueCheck}.
     # @raise [RequiredColumnsMissing] if +validate+ is set and the file lacks
     #   columns marked as required in the definition
-    def initialize(data, definition, parse: true, validate: false, hash: true)
+    # @raise [ArgumentError] if +check_unique+ is invalid
+    def initialize(data, definition, parse: true, validate: false, hash: true, check_unique: false) # rubocop:disable Metrics/ParameterLists
       @csv = CSV.new(data, **CSV_OPTIONS)
       @definition = definition
       @do_parse = parse
@@ -60,6 +66,7 @@ module GtfsReader
       @columns = @col_names.to_h { |name| [name, definition[name]] }
 
       validate_columns if validate
+      @unique_check = unique_check(check_unique)
     end
 
     # @return [String] the name of the file, from its definition
@@ -85,13 +92,23 @@ module GtfsReader
 
     # @return [FileRow, nil] the next row from the file, or +nil+ at the end of
     #   the file
+    # @raise [DuplicateValueError] if +check_unique+ is +:raise+ and the row
+    #   repeats a unique value
     def shift
       row = @csv.shift or return
 
+      @unique_check&.check(row, @csv.lineno)
       FileRow.new(@index, @col_names, row, @definition, @do_parse).tap { @index += 1 }
     end
 
     private
+
+    def unique_check(mode)
+      return unless UniqueValueCheck.enabled?(mode)
+
+      columns = @definition.unique_columns.map(&:name) & @col_names
+      UniqueValueCheck.new(filename, columns, mode) unless columns.empty?
+    end
 
     def validate_columns
       prefix = "#{Log.color(filename, :yellow)}:"

@@ -38,12 +38,19 @@ module GtfsReader
     #
     #   Both should follow redirects, and raise {HttpError} if the request
     #   fails.
-    def initialize(name, source, parse: true, hash: false, http: Http.new)
+    # @param check_unique [false, :warn, :raise] whether to check that the
+    #   values of {Config::Column#unique? unique} columns are not repeated,
+    #   before any rows are given to the handlers. See {#check_unique_values}.
+    # @raise [ArgumentError] if +check_unique+ is invalid
+    def initialize(name, source, parse: true, hash: false, http: Http.new, check_unique: false) # rubocop:disable Metrics/ParameterLists
+      UniqueValueCheck.enabled?(check_unique) # Fail early on an invalid mode
+
       @name = name
       @source = source
       @parse = parse
       @hash = hash
       @http = http
+      @check_unique = check_unique
       @extracted = {}
       @found_files = []
     end
@@ -55,11 +62,13 @@ module GtfsReader
     #   returns +false+, or raises it itself
     # @raise [RequiredFilenamesMissing] (see #check_files)
     # @raise [RequiredColumnsMissing] (see #check_columns)
+    # @raise [DuplicateValueError] (see #check_unique_values)
     def update
       before_callbacks
       download_source
       check_files
       check_columns
+      check_unique_values
       process_files
     ensure
       close
@@ -85,9 +94,6 @@ module GtfsReader
       Log.debug { "         Reading #{Log.color(@source.location, :green)}" }
       extract_files(zip_path)
       Log.debug { "Finished reading #{Log.color(@source.location, :green)}" }
-    rescue StandardError => e
-      Log.error(e.message)
-      raise
     end
 
     # Delete the temporary files created while reading the feed.
@@ -127,6 +133,26 @@ module GtfsReader
       end
     end
 
+    # Check that the values of every file's {Config::Column#unique? unique}
+    # columns are not repeated, if the +check_unique+ option is enabled. This
+    # reads each file which has unique columns in full, but doesn't parse its
+    # values.
+    #
+    # @return [void]
+    # @raise [DuplicateValueError] if a value is repeated and +check_unique+ is
+    #   +:raise+. If it is +:warn+, each repeated value is logged instead.
+    def check_unique_values
+      return unless UniqueValueCheck.enabled?(@check_unique)
+
+      @found_files.reject { |file| file.unique_columns.empty? }.each do |file|
+        Log.info { "Checking unique values in #{Log.color(file.filename, :cyan)}..." }
+        open_file(file) do |io|
+          reader = FileReader.new(io, file, parse: false, check_unique: @check_unique)
+          nil while reader.shift
+        end
+      end
+    end
+
     # Pass the rows of every file in the feed to the source's handler for that
     # file. Files without a handler are skipped.
     #
@@ -136,7 +162,7 @@ module GtfsReader
         if @source.handlers.handler?(file.name)
           process_file(file)
         else
-          Log.warn { "Skipping #{Log.color(file.filename, :yellow)} (no handler)" }
+          Log.info { "Skipping #{Log.color(file.filename, :yellow)} (no handler)" }
         end
       end
     end
@@ -234,7 +260,7 @@ module GtfsReader
       response = @http.head(@source.url)
       etag = response['etag'] and return etag
 
-      Log.warn { "No ETag supplied with: #{@source.url}" }
+      Log.info { "No ETag supplied with: #{@source.url}" }
       response['last-modified'] || response['content-length'] || Time.now.to_s
     end
   end

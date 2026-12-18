@@ -65,8 +65,8 @@ module GtfsReader
       end
 
       # @return [Array<Column>] the columns whose values are expected to be
-      #   unique among all rows. This is informational only: GtfsReader does not
-      #   check it.
+      #   unique among all rows. This is only checked if the +check_unique+
+      #   setting is enabled.
       def unique_columns
         columns.select(&:unique?)
       end

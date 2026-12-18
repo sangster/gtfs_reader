@@ -29,7 +29,8 @@ RSpec.describe GtfsReader do
     it { expect { described_class.config('arg') }.to raise_error ArgumentError, 'arguments given without a block' }
 
     it 'defines the settings' do
-      expect(described_class.config).to have_attributes(verbose: nil, skip_parsing: nil, return_hashes: nil)
+      expect(described_class.config)
+        .to have_attributes(verbose: nil, skip_parsing: nil, return_hashes: nil, check_unique: nil)
     end
 
     it { expect(described_class.config.sources).to be_a GtfsReader::Config::Sources }
@@ -94,6 +95,33 @@ RSpec.describe GtfsReader do
     end
 
     it { expect { described_class.update(:missing) }.to raise_error GtfsReader::UnknownSourceError, /missing/ }
+
+    context 'with duplicate values' do
+      before do
+        files = fixture_files('sample-feed')
+        files['routes.txt'] += "AB,DTA,10,Airport - Bullfrog,,3,,,\n"
+        zip = build_zip(files, name: 'dupes.zip')
+        described_class.config.sources.sample { path zip }
+      end
+
+      it 'ignores them by default' do
+        described_class.update(:sample)
+        expect(rows.size).to eq 6
+      end
+
+      it 'logs them with check_unique :warn, even when not verbose' do
+        described_class.config { check_unique :warn }
+        described_class.update(:sample)
+        message = 'routes.txt: duplicate route_id "AB" on line 7 (first seen on line 2)'
+        expect(log_output.string).to match(/\AW, .*#{Regexp.escape(message)}\n\z/)
+      end
+
+      it 'raises with check_unique :raise' do
+        described_class.config { check_unique :raise }
+        expect { described_class.update(:sample) }.to raise_error GtfsReader::DuplicateValueError
+        expect(rows).to be_empty
+      end
+    end
 
     context 'when the source is skipped' do
       before { described_class.config { verbose true } }
