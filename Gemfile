@@ -2,26 +2,24 @@
 
 source 'https://rubygems.org'
 
-gem 'activesupport', ['>= 5.0', '< 7.0']
-gem 'colorize', '~> 0.8'
-gem 'rubyzip', '~> 2.3'
+gemspec
 
 group :development, :test do
-  gem 'pry', '~> 0.13'
-  gem 'pry-byebug', '~> 3.9'
+  gem 'debug', '~> 1.9'
+  gem 'irb', '~> 1.14'
+  gem 'rake', '~> 13.2'
 end
 
 group :development do
-  gem 'bundler', '~> 2.3'
-  gem 'guard-rspec', '~> 4.7', require: false
-  gem 'juwelier', '~> 2.4'
-  gem 'rubocop', '~> 1.32', require: false
-  gem 'rubocop-rspec', '~> 2.12', require: false
-  gem 'yard', '~> 0.9'
+  gem 'org-ruby', '~> 0.9', require: false # Renders README.org in YARD
+  gem 'rubocop', '~> 1.72', require: false
+  gem 'rubocop-rake', '~> 0.7', require: false
+  gem 'rubocop-rspec', '~> 3.5', require: false
+  gem 'yard', '~> 0.9', require: false
 end
 
 group :test do
-  gem 'factory_bot', '~> 6.2'
-  gem 'rspec', '~> 3.11', require: false
-  gem 'simplecov', '>= 0.21', require: false
+  gem 'rspec', '~> 3.13'
+  gem 'simplecov', require: false
+  gem 'webmock', '~> 3.24'
 end

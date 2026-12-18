@@ -5,33 +5,63 @@ require_relative 'config/feed_definition'
 require_relative 'config/sources'
 require_relative 'source_updater'
 
+# Reads General Transit Feed Specification (GTFS) zip files.
+#
+# Configure the feeds to read with {GtfsReader.config}, then read them with
+# {GtfsReader.update} or {GtfsReader.update_all!}.
+#
+# @see https://gtfs.org/documentation/schedule/reference/
 module GtfsReader
   module_function
 
-  # @override config(*args, &blk)
-  #  @param args [Array] an array or arguments to pass to the given block
-  #  @param blk [Proc] a block to to call in the context of the configuration
-  #    object. Subsequent calls will use the same configuration for additional
-  #    modification.
-  #  @return [Configuration] the configuration object
+  # @overload config(*args, &block)
+  #   Configure GtfsReader. Subsequent calls modify the same configuration.
   #
-  # @override config
-  #  @return [Configuration] the configuration object
+  #   @param args [Array] arguments passed to the block, after the
+  #     configuration itself
+  #   @yield a block +instance_exec+ed on the configuration
+  #   @yieldparam config [Configuration] the configuration
+  #   @return [Configuration] the configuration
+  #
+  # @overload config
+  #   @return [Configuration] the configuration
+  #
+  # @raise [ArgumentError] if arguments are given without a block
+  # @see Configuration
   def config(*args, &)
-    @cfg ||= create_config
+    @config ||= create_config
 
     if block_given?
-      @cfg.instance_exec(*args.unshift(@cfg), &)
+      @config.instance_exec(@config, *args, &)
     elsif args.any?
       raise ArgumentError, 'arguments given without a block'
     end
-    @cfg
+    @config
   end
 
+  # Discard the current configuration, so the next call to {config} starts
+  # fresh. Mostly useful in tests.
+  #
+  # @return [void]
+  def reset_config!
+    @config = nil
+  end
+
+  # Read every configured source.
+  #
+  # @return [void]
+  # @see update
   def update_all!
-    config.sources.each { |name, _| update(name) }
+    config.sources.names.each { |name| update(name) }
   end
 
+  # Read the named source, passing its rows to the source's handlers.
+  #
+  # Unless the +verbose+ setting is on, nothing is logged while doing so.
+  #
+  # @param name [Symbol] the name of the source to read
+  # @return [void]
+  # @raise [UnknownSourceError] if no source has the given name
   def update(name)
     if config.verbose
       update_verbosely(name)
@@ -40,40 +70,41 @@ module GtfsReader
     end
   end
 
+  # Read the named source, logging its progress regardless of the +verbose+
+  # setting.
+  #
+  # @param (see update)
+  # @return [void]
+  # @raise (see update)
   def update_verbosely(name)
-    source = config.sources[name]
-    raise UnknownSourceError, "No source named '#{name}'" if source.nil?
+    updater = source_updater(name)
 
-    updater = SourceUpdater.new(name, source)
-    begin
-      updater.instance_exec do
-        Log.info { "Updating #{name.to_s.green}".underline }
-        before_callbacks
-        download_source
-        check_files
-        check_columns
-        process_files
-        Log.info { "Finished updating #{name.to_s.green}" }
-      end
-    rescue SkipSourceError => e
-      Log.warn do
-        msg = e.message ? ": #{e.message}" : ''
-        "#{'Skipping'.red} #{source.name.to_s.yellow}" + msg
-      end
-    ensure
-      updater.close
+    Log.info { Log.underline("Updating #{Log.color(name, :green)}") }
+    updater.update
+    Log.info { "Finished updating #{Log.color(name, :green)}" }
+  rescue SkipSourceError => e
+    Log.warn do
+      message = e.message == e.class.name ? '' : ": #{e.message}"
+      "#{Log.color('Skipping', :red)} #{Log.color(name, :yellow)}#{message}"
     end
   end
 
+  # @param name [Symbol] the name of a source
+  # @return [SourceUpdater] an updater for the named source, using the current
+  #   configuration
+  # @raise [UnknownSourceError] if no source has the given name
+  def source_updater(name)
+    source = config.sources[name] or raise UnknownSourceError, "No source named '#{name}'"
+
+    SourceUpdater.new(name, source, parse: !config.skip_parsing, hash: config.return_hashes ? true : false)
+  end
+
+  # @return [Configuration] a new configuration, with GtfsReader's settings
   def create_config
     Configuration.new.tap do |cfg|
-      cfg.instance_exec do
-        parameter(:verbose)
-        parameter(:skip_parsing)
-        parameter(:return_hashes)
-        block_parameter(:sources, Config::Sources)
-        block_parameter(:feed_definition, Config::FeedDefinition)
-      end
+      cfg.parameter(:verbose, :skip_parsing, :return_hashes)
+      cfg.block_parameter(:sources, Config::Sources)
+      cfg.block_parameter(:feed_definition, Config::FeedDefinition)
     end
   end
 end

@@ -1,55 +1,51 @@
 {
-  description = "Reads and parses zip files conforming to Google's GTFS spec";
+  description = "gtfs_reader: read General Transit Feed Specification (GTFS) zip files";
 
-  inputs = {
-    flake-utils.url = github:numtide/flake-utils?rev=74f7e4319258e287b0f9cb95426c9853b282730b;
-  };
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = { self, nixpkgs, flake-utils }:
+  outputs =
+    { self, nixpkgs }:
     let
-      overlay = final: prev:
-        let
-          ruby = final.ruby_3_1;
-
-          ruby-bundle = with final; prev.bundlerEnv {
-            inherit ruby;
-            name = "gtfs_reader";
-            gemdir = ./.;
-          };
-        in rec {
-          gtfs_reader = prev.stdenv.mkDerivation rec {
-            pname = "gtfs_reader";
-            version = "5.0.0";
-
-            src = ./.;
-            passthru.ruby-bundle = ruby-bundle;
-          };
-        };
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
-    { inherit overlay; } //
-    flake-utils.lib.eachDefaultSystem (system:
-      let
-        pkgs = import nixpkgs { inherit system; overlays = [ overlay ]; };
-        inherit (pkgs.gtfs_reader.passthru) ruby-bundle;
+    {
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          name = "gtfs_reader";
 
-        devShellPaths = pkgs.lib.makeBinPath (pkgs.lib.flatten [
-          ruby-bundle.wrappedRuby
-          (builtins.attrValues ruby-bundle.gems)
-        ]);
-      in rec {
-        devShell = pkgs.mkShell {
+          packages = with pkgs; [
+            ruby_4_0
+
+            # Native extension build dependencies (psych, date, etc.)
+            libyaml
+            zlib
+            pkg-config
+
+            # Handy for building test fixtures and inspecting GTFS feeds
+            zip
+            unzip
+          ];
+
           shellHook = ''
-            export PATH="${devShellPaths}:$PATH"
+            # Keep every gem inside the project, isolated from the system.
+            export GEM_HOME="$PWD/.gem"
+            export BUNDLE_PATH="$PWD/.bundle/vendor"
+            export BUNDLE_BIN="$PWD/.bundle/bin"
+            export PATH="$BUNDLE_BIN:$GEM_HOME/bin:$PATH"
+
+            if ! bundle check >/dev/null 2>&1; then
+              echo "gtfs_reader: run 'bundle install' to install the gem dependencies."
+            fi
           '';
         };
+      });
 
-        defaultPackage = packages.gtfs_reader;
-        packages = flake-utils.lib.flattenTree {
-          gtfs_reader = pkgs.gtfs_reader;
-
-          bundler = pkgs.gtfs_reader.passthru.ruby-bundle.bundler;
-          ruby = pkgs.gtfs_reader.passthru.ruby-bundle.ruby;
-        };
-      }
-    );
+      formatter = forAllSystems (pkgs: pkgs.nixfmt-rfc-style);
+    };
 }

@@ -1,85 +1,153 @@
 # frozen_string_literal: true
 
 require 'logger'
-require 'colorize'
 
 module GtfsReader
+  # The logger used by GtfsReader to report its progress.
+  #
+  # By default, messages at +INFO+ and above are written to +$stderr+. Supply
+  # your own logger (e.g. +Rails.logger+) with {Log.logger=}.
+  #
+  # @example Log to a file
+  #   GtfsReader::Log.logger = Logger.new('gtfs.log')
+  #   GtfsReader::Log.colorize = false
   module Log
+    # ANSI SGR codes for the colours used in log messages.
+    COLORS = {
+      red: 31,
+      green: 32,
+      yellow: 33,
+      magenta: 35,
+      cyan: 36,
+      light_yellow: 93
+    }.freeze
+
+    # Maps level names to their {::Logger} severity.
+    LEVELS = {
+      debug: ::Logger::DEBUG,
+      info: ::Logger::INFO,
+      warn: ::Logger::WARN,
+      error: ::Logger::ERROR,
+      fatal: ::Logger::FATAL
+    }.freeze
+
     class << self
-      def debug(*args, &)
-        log(:debug, *args, &)
+      # @!method debug(message = nil, &block)
+      #   Log a message at the +DEBUG+ level.
+      #   @param message [String, nil] the message
+      #   @yieldreturn [String] the message. The block is only called if the
+      #     message will be logged, so it can do expensive formatting.
+      #   @return [nil]
+      # @!method info(message = nil, &block)
+      #   Log a message at the +INFO+ level.
+      #   @param message [String, nil] the message
+      #   @yieldreturn [String] the message. The block is only called if the
+      #     message will be logged, so it can do expensive formatting.
+      #   @return [nil]
+      # @!method warn(message = nil, &block)
+      #   Log a message at the +WARN+ level.
+      #   @param message [String, nil] the message
+      #   @yieldreturn [String] the message. The block is only called if the
+      #     message will be logged, so it can do expensive formatting.
+      #   @return [nil]
+      # @!method error(message = nil, &block)
+      #   Log a message at the +ERROR+ level.
+      #   @param message [String, nil] the message
+      #   @yieldreturn [String] the message. The block is only called if the
+      #     message will be logged, so it can do expensive formatting.
+      #   @return [nil]
+      # @!method fatal(message = nil, &block)
+      #   Log a message at the +FATAL+ level.
+      #   @param message [String, nil] the message
+      #   @yieldreturn [String] the message. The block is only called if the
+      #     message will be logged, so it can do expensive formatting.
+      #   @return [nil]
+      LEVELS.each_key do |level|
+        define_method(level) { |*args, &block| log(level, *args, &block) }
       end
 
-      def info(*args, &)
-        log(:info,  *args, &)
-      end
-
-      def warn(*args, &)
-        log(:warn,  *args, &)
-      end
-
-      def error(*args, &)
-        log(:error, *args, &)
-      end
-
-      def fatal(*args, &)
-        log(:fatal, *args, &)
-      end
-
+      # Log a message at the given level.
+      #
+      # @param level [Symbol] one of the keys of {LEVELS}
+      # @param args [Array] passed to the logger's method for +level+
+      # @return [nil]
       def log(level, *args, &)
-        logger.send(level, *args, &)
+        logger.public_send(level, *args, &)
         nil
       end
 
+      # @overload logger
+      #   @return [::Logger] the current logger, creating the default if needed
+      # @overload logger(&block)
+      #   @deprecated Use {logger=} instead.
+      #   @yieldreturn [::Logger] the logger to use from now on
+      #   @return [::Logger]
       def logger
         @logger = yield if block_given?
-        @logger ||= create_logger
+        @logger ||= default_logger
       end
 
-      def level=(lev)
-        logger.level =
-          case lev
-          when :debug then Logger::DEBUG
-          when :info  then Logger::INFO
-          when :warn  then Logger::WARN
-          when :error then Logger::ERROR
-          when :fatal then Logger::FATAL
-          else raise "unknown log level '#{lev}'"
-          end
+      # @!attribute [w] logger
+      #   @param value [::Logger, nil] the logger to use from now on, or +nil+
+      #     to restore the default
+      attr_writer :logger
+
+      # @param level [Symbol] one of the keys of {LEVELS}
+      # @raise [ArgumentError] if +level+ is unknown
+      def level=(level)
+        logger.level = LEVELS.fetch(level) do
+          raise ArgumentError, "unknown log level #{level.inspect}"
+        end
       end
 
+      # @return [Integer] the {::Logger} severity of the current logger
       def level
         logger.level
       end
 
-      # Silence the logger for the duration of the given block
+      # Silence the logger for the duration of the given block.
+      #
+      # @yield the block to run without logging
+      # @return [Object] the block's return value
       def quiet
         old_logger = @logger
-        begin
-          @logger = NoOpLogger.new
-          yield
-        ensure
-          @logger = old_logger
-        end
+        @logger = ::Logger.new(nil)
+        yield
+      ensure
+        @logger = old_logger
+      end
+
+      # @param value [Boolean] whether to wrap log messages in ANSI colour
+      #   codes. Defaults to +true+ when +$stderr+ is a terminal.
+      attr_writer :colorize
+
+      # @return [Boolean] whether log messages include ANSI colour codes
+      def colorize?
+        @colorize = $stderr.tty? if @colorize.nil?
+        @colorize
+      end
+
+      # @param text [#to_s]
+      # @param color [Symbol] one of the keys of {COLORS}
+      # @return [String] +text+ in the given colour, if {colorize?}
+      def color(text, color)
+        sgr(text, COLORS.fetch(color))
+      end
+
+      # @param text [#to_s]
+      # @return [String] +text+, underlined if {colorize?}
+      def underline(text)
+        sgr(text, 4)
       end
 
       private
 
-      def create_logger
-        Logger.new($stderr).tap do |log|
-          log.level = Logger::INFO
-          log.debug { 'Starting GtfsReader...'.underline.colorize(:yellow) }
-        end
-      end
-    end
-
-    class NoOpLogger
-      def method_missing(*_args)
-        nil
+      def sgr(text, code)
+        colorize? ? "\e[#{code}m#{text}\e[0m" : text.to_s
       end
 
-      def respond_to_missing?(_name, _include_private = false)
-        true
+      def default_logger
+        ::Logger.new($stderr, level: ::Logger::INFO, progname: 'gtfs_reader')
       end
     end
   end

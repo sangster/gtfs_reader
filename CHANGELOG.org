@@ -1,0 +1,101 @@
+#+TITLE: Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [[https://keepachangelog.com/en/1.1.0/][Keep a Changelog]],
+and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Versioning]].
+
+* [[https://github.com/sangster/gtfs_reader/compare/v5.0.0...HEAD][Unreleased]]
+
+* [[https://github.com/sangster/gtfs_reader/compare/v4.1.0...v5.0.0][5.0.0]]
+** Added
+- Support for Ruby 3.2 through 4.0.
+- =Source#path= specifies a local GTFS zip file to read. It is mutually
+  exclusive with =Source#url=.
+- A =Source#before= callback which returns =false= now skips the source, as
+  was always documented.
+- Feeds whose files are inside a directory within the zip file can now be read.
+  macOS metadata (=__MACOSX/=) is ignored.
+- =GtfsReader.reset_config!=, ~GtfsReader::Log.logger=~,
+  ~GtfsReader::Log.colorize=~, =Config::Sources#names=,
+  =Config::FileDefinition#column_names=, and =FileRow#to_h=.
+- =GtfsReader::ParserRecursionError=, raised when a column's parser refers back
+  to its own column, directly or through other columns' parsers.
+- The default feed definition now covers the whole GTFS Schedule reference
+  (revised April 27, 2026): every CSV file, including Fares v2
+  (=timeframes.txt=, =rider_categories.txt=, =fare_media.txt=,
+  =fare_products.txt=, =fare_leg_rules.txt=, =fare_leg_join_rules.txt=,
+  =fare_transfer_rules.txt=, =areas.txt=, =stop_areas.txt=, =networks.txt=,
+  =route_networks.txt=), =pathways.txt=, =levels.txt=, GTFS-Flex
+  (=location_groups.txt=, =location_group_stops.txt=, =booking_rules.txt=),
+  =notices.txt=, =notice_assignments.txt=, =trip_segments.txt=,
+  =translations.txt=, =attributions.txt=, and =licenses.txt=, plus the newer
+  columns of existing files (such as =agency_email=, =level_id=,
+  =platform_code=, =route_sort_order=, =cars_allowed=, =timepoint=, the
+  continuous pickup and drop-off columns, and the =feed_info= contact
+  columns). Their enumerated values are parsed to symbols.
+- Extended route types (e.g. =702=, express bus) are parsed as their basic
+  type (=:bus=). Extended categories with no basic type are parsed as =:air=,
+  =:taxi=, or =:miscellaneous=. The basic types =11= and =12= are parsed as
+  =:trolleybus= and =:monorail=.
+- The default feed definition parses =location_type= values =2= to =4=
+  (=:entrance=, =:generic_node=, =:boarding_area=) and =transfer_type= values
+  =4= and =5= (=:in_seat=, =:in_seat_not_allowed=).
+- Examples in the =examples/= directory.
+
+** Changed
+- =Source#url= no longer loads files from the local filesystem. Use
+  =Source#path= instead.
+- Remote feeds are streamed to disk rather than held in memory, and only the
+  files named in the feed definition are extracted.
+- A failed download raises =GtfsReader::HttpError=. HTTPS, custom ports, query
+  strings, and relative redirects are now supported.
+- CSV files are read as UTF-8, and a leading byte order mark is ignored (it
+  previously corrupted the name of the first column).
+- Rows given as arrays, and the =columns= given to =bulk= callbacks, are in the
+  order the columns appear in the file, rather than in the order of the feed
+  definition (required columns first).
+- The default feed definition marks as required only the files and columns
+  the GTFS reference always requires. No longer required: =stops.txt=,
+  =calendar.txt=, =stop_name=, =stop_lat=, =stop_lon=, =route_short_name=,
+  =route_long_name=, =arrival_time=, =departure_time=, =stop_id= (in
+  =stop_times.txt=), and =from_stop_id= and =to_stop_id= (in =transfers.txt=).
+  Newly required: =start_date= and =end_date= in =calendar.txt=.
+- The =unique= column option is documented as informational only. It was
+  never checked.
+- Every error class now descends from =GtfsReader::GtfsError=.
+- ~Log.level=~ raises =ArgumentError=, rather than =RuntimeError=, for an
+  unknown level.
+- =FileDefinition#col=, =FeedDefinition#file=, =Column.new=,
+  =FileDefinition.new=, and =FileReader.new= take keyword arguments, rather
+  than a trailing options hash.
+- =GtfsReader::ParserContext= has moved to =GtfsReader::FileRow::ParserContext=.
+- The gem's license is now declared as =GPL-2.0-or-later=, matching the
+  =LICENSE= file. Earlier releases declared =GPL-3.0=.
+- Packaging uses a hand-written gemspec and Bundler's gem tasks, instead of
+  Juwelier.
+
+** Removed
+- Support for Ruby 2 and Ruby 3.0–3.1.
+- The =activesupport= and =colorize= dependencies. GtfsReader no longer adds
+  colour methods (like =String#red=) to =String=.
+- =GtfsReader::Version= and its =Bumper=. Use =GtfsReader::VERSION=.
+- The nonstandard =trip_long_name= column from the default definition of
+  =trips.txt=. Define it in a custom feed definition if you need it.
+
+** Fixed
+- Downloading a feed from a URL always failed with a =NameError=.
+- The HTTP =HEAD= request for a feed's ETag ignored HTTPS and custom ports.
+- A source with neither a =url= nor a =path= raised a confusing =NoMethodError=.
+- In the default feed definition, =payment_method= and =transfers= (in
+  =fare_attributes.txt=), =exact_times= (in =frequencies.txt=), and
+  =transfer_type= (in =transfers.txt=) were never parsed correctly.
+- =wheelchair_boarding= treated stops with an empty =parent_station= as child
+  stops, and raised =NoMethodError= if =stops.txt= had no =parent_station=
+  column.
+- A column parser which refers to a column defined in the feed definition, but
+  missing from the file, now receives =nil= instead of raising =NoMethodError=.
+- Configuration parameters can now be set to =false=.
+- Parsed values of =nil= or =false= were re-parsed every time they were read.
+- Setting =Source#url= after =Source#path= (or vice versa) raised an error but
+  still changed the source.

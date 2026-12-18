@@ -1,34 +1,63 @@
 # frozen_string_literal: true
 
 module GtfsReader
-  class FileReaderError < StandardError; end
+  # The base class of every error raised by GtfsReader.
+  class GtfsError < StandardError; end
 
+  # Raised when a remote feed cannot be downloaded.
+  class HttpError < GtfsError; end
+
+  # Raised by {GtfsReader.update} when asked to update a source that has not
+  # been configured.
+  class UnknownSourceError < GtfsError; end
+
+  # Raise this from a {Config::Source#before} callback (or anywhere else during
+  # an update) to skip the source without treating it as a failure. Typically
+  # used when the feed's identifier shows it has already been imported.
+  class SkipSourceError < GtfsError; end
+
+  # Raised when a bulk handler is defined for a file without a +bulk+ block.
+  class HandlerMissingError < GtfsError; end
+
+  # Raised when a column parser refers, directly or indirectly, to its own
+  # column.
+  class ParserRecursionError < GtfsError; end
+
+  # The base class of errors raised while reading the contents of a feed.
+  class FileReaderError < GtfsError; end
+
+  # Raised when a file in a feed is missing columns that its
+  # {Config::FileDefinition} marks as required.
   class RequiredColumnsMissing < FileReaderError
+    # @return [Array<Symbol>] the names of the missing columns
     attr_reader :columns
 
+    # @param columns [Array<Symbol>] the names of the missing columns
     def initialize(columns)
       @columns = columns
-      super "Required columns missing: #{columns.join ', '}"
+      super("Required columns missing: #{columns.join(', ')}")
     end
   end
 
+  # Raised when a feed is missing files that its {Config::FeedDefinition} marks
+  # as required.
   class RequiredFilenamesMissing < FileReaderError
+    # @return [Array<String>] the filenames missing from the feed
     attr_reader :filenames
 
+    # @param filenames [Array<String>] the filenames missing from the feed
     def initialize(filenames)
       @filenames = filenames
-      super "Required files missing from zip file: #{filenames.join ', '}"
+      super("Required files missing from zip file: #{filenames.join(', ')}")
     end
   end
 
-  GtfsError = Class.new(StandardError)
-  HttpError = Class.new(GtfsError)
-  UnknownSourceError = Class.new(GtfsError)
-  SkipSourceError = Class.new(GtfsError)
-  HandlerMissingError = Class.new(GtfsError)
-
+  # Classes which configure the feeds GtfsReader reads, and how it reads them.
   module Config
-    SourceDefinitionError = Class.new(GtfsError)
-    FileDefinitionError = Class.new(GtfsError)
+    # Raised when a {Source} is configured incorrectly.
+    class SourceDefinitionError < GtfsError; end
+
+    # Raised when a {FileDefinition} is configured incorrectly.
+    class FileDefinitionError < GtfsError; end
   end
 end

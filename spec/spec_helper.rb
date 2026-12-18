@@ -1,58 +1,47 @@
 # frozen_string_literal: true
 
 require 'simplecov'
-SimpleCov.start # must be before other requires
+SimpleCov.start do
+  enable_coverage :branch
+  skip '/spec/'
+end
 
 require 'gtfs_reader'
-require 'factory_bot'
-FactoryBot.find_definitions
+require 'stringio'
+require 'webmock/rspec'
+
+Dir[File.join(__dir__, 'support', '**', '*.rb')].each { |f| require f }
 
 RSpec.configure do |config|
-  config.include FactoryBot::Syntax::Methods
-
-  config.filter_run :focus
-  config.run_all_when_everything_filtered = true
-
-  if config.files_to_run.one?
-    config.full_backtrace = true
-    config.formatter = 'doc' if config.formatters.none?
-  end
-
-  config.profile_examples = 5
-  config.order = :random
-
-  Kernel.srand config.seed
-
   config.expect_with :rspec do |expectations|
-    expectations.syntax = :expect
+    expectations.include_chain_clauses_in_custom_matcher_descriptions = true
   end
 
   config.mock_with :rspec do |mocks|
-    mocks.syntax = :expect
     mocks.verify_partial_doubles = true
   end
 
+  config.shared_context_metadata_behavior = :apply_to_host_groups
+  config.filter_run_when_matching :focus
+  config.example_status_persistence_file_path = '.rspec_status'
+  config.disable_monkey_patching!
+  config.warnings = true
+  config.order = :random
+  Kernel.srand config.seed
+
+  config.include GtfsHelpers
+
+  # Isolate every example from global state, and capture the log.
   config.before do
-    GtfsReader::Log.logger do
-      Object.new.tap do |obj|
-        def obj.method_missing(_name, *_args)
-          yield if block_given?
-        end
-
-        def obj.respond_to_missing?(_name, _include_private = false)
-          true
-        end
-      end
-    end
+    GtfsReader.reset_config!
+    GtfsReader::Log.logger = Logger.new(log_output, level: Logger::DEBUG)
+    GtfsReader::Log.colorize = false
   end
-end
 
-module RSpec
-  module Core
-    module MemoizedHelpers
-      def its(*methods)
-        methods.inject(subject) { |obj, m| obj.__send__(m) }
-      end
-    end
+  config.after do
+    FileUtils.remove_entry(@spec_tmpdir) if @spec_tmpdir
+    GtfsReader.reset_config!
+    GtfsReader::Log.logger = nil
+    GtfsReader::Log.colorize = nil
   end
 end

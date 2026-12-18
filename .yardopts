@@ -1,1 +1,9 @@
---no-private --protected lib/**/*.rb - README.rdoc LICENSE.txt
+--markup markdown
+--readme README.org
+--no-private
+--protected
+--embed-mixins
+lib/**/*.rb
+-
+CHANGELOG.org
+LICENSE

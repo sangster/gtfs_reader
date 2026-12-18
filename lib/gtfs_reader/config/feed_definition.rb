@@ -6,51 +6,56 @@ module GtfsReader
   module Config
     # Describes a GTFS feed and the {FileDefinition files} it is expected to
     # provide.
+    #
+    # @example
+    #   FeedDefinition.new.tap do |feed|
+    #     feed.file :agency, required: true do
+    #       col :agency_name, required: true
+    #     end
+    #   end
+    #
+    # @see Defaults::FEED_DEFINITION
     class FeedDefinition
       def initialize
-        @file_definition = {}
+        @file_definitions = {}
       end
 
-      # @return [Array<FileDefinition>] All of the defined files.
+      # @return [Array<FileDefinition>] all of the defined files
       def files
-        @file_definition.values
+        @file_definitions.values
       end
 
+      # @return [Array<FileDefinition>] the files required to be in the feed
       def required_files
         files.select(&:required?)
       end
 
+      # @return [Array<FileDefinition>] the files not required to be in the
+      #   feed
       def optional_files
         files.reject(&:required?)
       end
 
-      # @overload file(name, *args, &block)
-      #   Defines a new file in the feed.
+      # @overload file(name, **opts, &block)
+      #   Defines a file in the feed, or adds to an existing definition.
       #
-      #   @param name [String] the name of this file within the feed. This name
-      #     should not include a file extension (like +.txt+)
-      #   @param args [Array] the first argument is used as a +Hash+ of options
-      #     to create the new file definition
-      #   @param block [Proc] this block is +instance_eval+ed on the new
-      #     {FileDefinition file}
-      #   @return [FileDefinition] the newly created file
+      #   @param name [Symbol] the name of this file within the feed, without
+      #     its file extension (like +.txt+)
+      #   @param opts (see FileDefinition#initialize)
+      #   @option opts (see FileDefinition#initialize)
+      #   @yield a block +instance_exec+ed on the {FileDefinition}, to define
+      #     its columns
+      #   @return [FileDefinition] the file's definition
       #
       # @overload file(name)
-      #   @param name [String] the name of the file to return
-      #   @return [FileDefinition] the previously created file with +name+
-      # @see FileDefinition
-      def file(name, *args, &block)
-        return @file_definition[name] unless block_given?
+      #   @param name [Symbol] the name of the file to return
+      #   @return [FileDefinition, nil] the previously defined file with +name+
+      def file(name, **opts, &block)
+        return @file_definitions[name] unless block
 
-        definition_for!(name, args.first).tap do |definition|
-          definition.instance_exec(&block) if block
-        end
-      end
-
-      private
-
-      def definition_for!(name, opts)
-        @file_definition[name] ||= FileDefinition.new(name, opts)
+        definition = @file_definitions[name] ||= FileDefinition.new(name, **opts)
+        definition.instance_exec(&block)
+        definition
       end
     end
   end

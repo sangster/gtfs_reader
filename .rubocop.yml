@@ -1,27 +1,54 @@
+plugins:
+  - rubocop-rake
+  - rubocop-rspec
+
 AllCops:
   NewCops: enable
+  TargetRubyVersion: 3.2
   Exclude:
-    - "gtfs_reader.gemspec"
+    - ".bundle/**/*"
+    - ".gem/**/*"
+    - "pkg/**/*"
 
 Layout/LineLength:
-  Max: 80
-  Exclude:
-    - "spec/**/*.rb"
+  Max: 120
 
 Metrics/BlockLength:
   Exclude:
+    - "*.gemspec"
     - "lib/gtfs_reader/config/defaults/**/*.rb"
-    - "spec/**/*.rb"
-
-Metrics/MethodLength:
-  Max: 20
 
 Metrics/ModuleLength:
   Exclude:
     - "lib/gtfs_reader/config/defaults/**/*.rb"
 
-Style/Documentation:
+Metrics/MethodLength:
+  Max: 15
+
+# The DSL classes intentionally respond to any message, so a filename or source
+# name becomes a method call (e.g. `sources { my_city { ... } }`).
+Style/MissingRespondToMissing:
   Enabled: false
 
-Style/FormatStringToken:
-  Enabled: false
+RSpec/ExampleLength:
+  Max: 15
+
+RSpec/MultipleExpectations:
+  Max: 4
+
+RSpec/NestedGroups:
+  Max: 4
+
+# Named parameters are documented with YARD's @param, so keep them named.
+Style/ArgumentsForwarding:
+  UseAnonymousForwarding: false
+
+RSpec/DescribeClass:
+  Exclude:
+    - "spec/integration/**/*.rb"
+
+Metrics/AbcSize:
+  Max: 20
+
+Metrics/ClassLength:
+  Max: 150

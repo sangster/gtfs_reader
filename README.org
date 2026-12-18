@@ -1,0 +1,356 @@
+#+TITLE: GTFS Reader
+#+OPTIONS: toc:nil
+
+[[https://rubygems.org/gems/gtfs_reader][https://img.shields.io/gem/v/gtfs_reader.svg]]
+[[https://github.com/sangster/gtfs_reader/actions/workflows/ci.yml][https://github.com/sangster/gtfs_reader/actions/workflows/ci.yml/badge.svg]]
+
+GTFS Reader is a Ruby gem for processing the contents of a [[https://gtfs.org/][GTFS feed]]:
+
+#+begin_quote
+The General Transit Feed Specification (GTFS) defines a common format for public
+transportation schedules and associated geographic information. GTFS "feeds"
+allow public transit agencies to publish their transit data and developers to
+write applications that consume that data in an interoperable way.
+#+end_quote
+
+A GTFS feed is a ZIP file of [[https://en.wikipedia.org/wiki/Comma-separated_values][CSV]]-formatted =.txt= files. These files can be
+large, so instead of loading whole files into memory, we instead stream each
+file's rows, one at a time or in batches, to handlers you define.
+
+If you want to load GTFS feeds into a Rails application's database, see the
+companion Rails engine, [[https://github.com/sangster/gtfs_engine][gtfs_engine]].
+
+* Contents
+- [[#installation][Installation]]
+- [[#usage][Usage]]
+  - [[#quick-start][Quick start]]
+  - [[#sources][Sources]]
+  - [[#handlers][Handlers]]
+  - [[#settings][Settings]]
+  - [[#skipping-feeds-you-have-already-read][Skipping feeds you have already read]]
+  - [[#custom-feed-definitions][Custom feed definitions]]
+  - [[#reading-a-single-file][Reading a single file]]
+  - [[#logging][Logging]]
+  - [[#errors][Errors]]
+- [[#development][Development]]
+- [[#releasing][Releasing]]
+- [[#license][License]]
+
+* Installation
+
+GTFS Reader requires Ruby 3.2 or newer, up to and including Ruby 4.
+
+Add it to your =Gemfile=:
+
+#+begin_src ruby
+  gem 'gtfs_reader', '~> 5.0'
+#+end_src
+
+Or install it directly:
+
+#+begin_src sh
+  gem install gtfs_reader
+#+end_src
+
+* Usage
+
+** Quick start
+
+#+begin_src ruby
+  require 'gtfs_reader'
+
+  GtfsReader.config do
+    return_hashes true
+
+    sources do
+      sample do
+        url 'https://example.com/sample-feed.zip' # A remote feed
+        # path '/srv/gtfs/sample-feed.zip'        # ...or a local one
+
+        before { |id| puts "Processing feed #{id}..." }
+
+        handlers do
+          agency { |row| puts "Read Agency: #{row[:agency_name]}" }
+          routes { |row| puts "Read Route: #{row[:route_long_name]}" }
+        end
+      end
+    end
+  end
+
+  GtfsReader.update(:sample) # or GtfsReader.update_all!
+#+end_src
+
+Given the [[https://gtfs.org/documentation/schedule/examples/sample-feed/][sample feed]] from the GTFS documentation, this prints:
+
+#+begin_example
+Processing feed "4d9d3040c284f0581cd5620d5c131109"...
+Read Agency: Demo Transit Authority
+Read Route: Airport - Bullfrog
+Read Route: Bullfrog - Furnace Creek Resort
+Read Route: Stagecoach - Airport Shuttle
+Read Route: City
+Read Route: Airport - Amargosa Valley
+#+end_example
+
+More examples can be found in the [[file:examples/][examples/]] directory.
+
+** Sources
+
+Each method called within the =sources= block defines a source with that name. A
+source reads its feed from either a =url= (=http= or =https=, following
+redirects) or a local =path=, but not both.
+
+#+begin_src ruby
+  GtfsReader.config do
+    sources do
+      halifax do
+        title 'Halifax Transit'
+        url 'https://example.com/halifax/google_transit.zip'
+      end
+
+      local_copy do
+        path File.expand_path('feeds/halifax.zip', __dir__)
+      end
+    end
+  end
+
+  GtfsReader.config.sources[:halifax].title # => "Halifax Transit"
+  GtfsReader.update(:halifax)               # Read one source
+  GtfsReader.update_all!                    # Read every source
+#+end_src
+
+The files in the zip may be at its top level or inside a directory, as some
+publishers zip a folder rather than its contents.
+
+** Handlers
+
+*** Row by row
+
+Within the =handlers= block, each method call defines the handler for the file
+of that name. Files without a handler are skipped.
+
+#+begin_src ruby
+  handlers do
+    stops { |row| Stop.create!(row) }
+    stop_times { |row| StopTime.create!(row) }
+  end
+#+end_src
+
+*** In batches
+
+Pass =bulk:= to receive rows in batches, which is far faster when inserting into
+a database. Each file's handler is a block which defines up to three callbacks:
+
+| Callback | Required | Called with                                      |
+|----------+----------+--------------------------------------------------|
+| =before= | no       | nothing, once, before the file is read           |
+| =read=   | no       | each row; its return value is batched instead    |
+| =bulk=   | yes      | =values=, =count=, =total=, =columns=, per batch |
+
+#+begin_src ruby
+  handlers(bulk: 1_000) do
+    stops do
+      before { puts 'Importing stops...' }
+      bulk do |values, count, total, columns|
+        Stop.insert_all(values.map { |row| columns.zip(row).to_h })
+        puts "Imported #{count} stops (#{total} so far)"
+      end
+    end
+  end
+#+end_src
+
+*** Passing arguments to handlers
+
+Any other arguments to =handlers= are passed to its block. Since the block is
+evaluated in the context of a DSL object, this is the most reliable way to give
+handlers access to your own objects:
+
+#+begin_src ruby
+  handlers(Importer.new, bulk: 500) do |importer|
+    stops { bulk { |values, *| importer.import(:stops, values) } }
+  end
+#+end_src
+
+** Settings
+
+Set these within =GtfsReader.config=:
+
+| Setting         | Default | Description                                                                    |
+|-----------------+---------+--------------------------------------------------------------------------------|
+| =verbose=       | off     | Log progress while reading. Otherwise nothing is logged during an update.      |
+| =return_hashes= | off     | Give rows as a =Hash= of column names to values, rather than an =Array=.       |
+| =skip_parsing=  | off     | Give each column's raw =String= value, skipping the feed definition's parsers. |
+
+When rows are arrays, their values are in the order of the file's columns, given
+to =bulk= callbacks as =columns=. Only columns in the [[#custom-feed-definitions][feed definition]] are
+included.
+
+** Skipping feeds you have already read
+
+A source's =before= callback receives an identifier for the current version of
+the feed: the HTTP =ETag= of a remote feed (falling back to =Last-Modified=,
+then =Content-Length=, then the current time), or the path and modification time
+of a local one.
+
+Return =false= from the callback, or raise =GtfsReader::SkipSourceError=, to
+skip the feed:
+
+#+begin_src ruby
+  before do |id|
+    next false if ImportedFeed.exists?(identifier: id)
+
+    ImportedFeed.create!(identifier: id)
+  end
+
+  # Or, with a reason, which is logged:
+  before do |id|
+    raise GtfsReader::SkipSourceError, "already imported #{id}" if ImportedFeed.exists?(identifier: id)
+  end
+#+end_src
+
+** Custom feed definitions
+
+A /feed definition/ describes the files in a feed, their columns, which are
+required, and how to parse their values. By default, GTFS Reader uses a
+definition matching the [[https://gtfs.org/documentation/schedule/reference/][GTFS Schedule reference]] (revised April 27, 2026), which
+you can see in [[file:lib/gtfs_reader/config/defaults/gtfs_feed_definition.rb][gtfs_feed_definition.rb]]. It covers:
+
+- Every CSV file in the reference, including Fares v2, pathways and levels,
+  flexible services (GTFS-Flex), and translations. The one non-CSV file,
+  =locations.geojson=, is not read.
+- As required, only the files and columns the reference /always/ requires. Those
+  it requires only in some circumstances are optional, so feeds which
+  legitimately omit them can still be read.
+- Enumerated values, parsed to symbols. For example, a =route_type= of =3=
+  becomes =:bus=, and =pickup_type= of =2= becomes =:phone_agency=.
+- [[https://developers.google.com/transit/gtfs/reference/extended-route-types][Extended route types]], mapped to their basic type: =702= (express bus) becomes
+  =:bus=, just like =3=. The extended categories without a basic equivalent
+  become =:air=, =:taxi=, or =:miscellaneous=.
+
+Use =skip_parsing= to get the raw values instead.
+
+GTFS feeds are often created by people who aren't technically-proficient, and
+may not exactly conform to the spec. To read such a feed, give its source its
+own definition:
+
+#+begin_src ruby
+  GtfsReader.config do
+    sources do
+      sample do
+        feed_definition do
+          file :drivers, required: true do # for drivers.txt
+            col :licence_number, required: true, unique: true
+
+            # "1" becomes :fulltime, "2" becomes :temporary, and anything else
+            # becomes :unspecified.
+            col :employment, &output_map({ fulltime: '1', temporary: '2' }, :unspecified)
+
+            # A custom parser. Within the block, other columns in the same row
+            # can be referred to by name, and return their parsed values.
+            col :name do |name|
+              case employment
+              when :fulltime then "Mr. #{name}"
+              when :temporary then "#{name} the newbie"
+              else name
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+#+end_src
+
+Columns may also be marked =unique: true=, meaning their values are expected to
+be unique among the file's rows (the default definition marks primary keys this
+way). This is informational only: GTFS Reader does not check it.
+
+A few rules apply to parsers:
+
+- A column which is defined, but missing from the file, has a value of =nil=.
+- A parser which refers back to its own column, directly or through other
+  columns' parsers, raises =GtfsReader::ParserRecursionError=.
+- Each value is parsed at most once per row.
+
+If a file is missing a column marked =required=, the update fails with
+=GtfsReader::RequiredColumnsMissing=. Likewise, a feed missing a file marked
+=required= fails with =GtfsReader::RequiredFilenamesMissing=.
+
+** Reading a single file
+
+You can also use =GtfsReader::FileReader= directly, to read a single CSV file
+you already have:
+
+#+begin_src ruby
+  definition = GtfsReader::Config::Defaults::FEED_DEFINITION.file(:routes)
+
+  File.open('routes.txt', 'r:bom|utf-8') do |io|
+    GtfsReader::FileReader.new(io, definition).each do |route|
+      puts "#{route[:route_short_name]}: #{route[:route_type]}" # e.g. "10: bus"
+    end
+  end
+#+end_src
+
+** Logging
+
+GTFS Reader logs to =$stderr=, in colour when it is a terminal. Use your own
+logger with:
+
+#+begin_src ruby
+  GtfsReader::Log.logger = Rails.logger
+  GtfsReader::Log.colorize = false
+  GtfsReader::Log.level = :debug
+#+end_src
+
+** Errors
+
+Every error raised by GTFS Reader is a =GtfsReader::GtfsError=:
+
+| Error                                       | Raised when                                            |
+|---------------------------------------------+--------------------------------------------------------|
+| =GtfsReader::UnknownSourceError=            | updating a source which hasn't been configured         |
+| =GtfsReader::HttpError=                     | a remote feed can't be downloaded                      |
+| =GtfsReader::RequiredFilenamesMissing=      | a feed lacks a required file                           |
+| =GtfsReader::RequiredColumnsMissing=        | a file lacks a required column                         |
+| =GtfsReader::ParserRecursionError=          | a column's parser refers back to itself                |
+| =GtfsReader::HandlerMissingError=           | a bulk handler has no =bulk= callback                  |
+| =GtfsReader::Config::SourceDefinitionError= | a source is misconfigured (e.g. both =url= and =path=) |
+| =GtfsReader::Config::FileDefinitionError=   | a feed definition is misconfigured                     |
+| =GtfsReader::SkipSourceError=               | /you/ raise it, to skip a source (see above)           |
+
+* Development
+
+The repository includes a [[https://nixos.org/][Nix]] flake, which provides Ruby 4 and everything needed
+to build the gem's dependencies. With [[https://direnv.net/][direnv]], the shell loads automatically when
+you enter the directory:
+
+#+begin_src sh
+  direnv allow   # or: nix develop
+  bundle install
+#+end_src
+
+Gems are installed into the project directory (=.bundle/=), isolated from the
+rest of your system. Without Nix, any Ruby 3.2+ and Bundler will do.
+
+Useful tasks:
+
+| Command                    | Description                                    |
+|----------------------------+------------------------------------------------|
+| =bundle exec rake=         | Run the specs and RuboCop                      |
+| =bundle exec rspec=        | Run the specs, writing coverage to =coverage/= |
+| =bundle exec rubocop=      | Lint                                           |
+| =bundle exec rake yard=    | Build the API documentation in =doc/=          |
+| =bundle exec rake console= | Open IRB with GTFS Reader loaded               |
+
+* Releasing
+
+1. Update =GtfsReader::VERSION= in [[file:lib/gtfs_reader/version.rb][version.rb]], and move the =Unreleased=
+   section of [[file:CHANGELOG.org][CHANGELOG.org]] under the new version.
+2. Run =bundle install= to update =Gemfile.lock=, and commit.
+3. Run =bundle exec rake release=, which builds the gem, tags the commit, pushes
+   the tag, and publishes the gem to [[https://rubygems.org/gems/gtfs_reader][rubygems.org]].
+
+* License
+
+GTFS Reader is released under the terms of the GNU General Public License,
+version 2 or (at your option) any later version. See [[file:LICENSE][LICENSE]].

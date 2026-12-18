@@ -1,18 +1,22 @@
 # frozen_string_literal: true
 
-# This example script loads a GTFS feed from a file on the local machine.
-LOCAL_PATH = ARGV.first || '/tmp/sample-feed.zip'
+# Reads a GTFS feed from a zip file on the local machine.
+#
+# Usage: ruby examples/simple_path.rb [PATH] [--verbose]
 
 require_relative '../lib/gtfs_reader'
 
+zip_path = ARGV.find { |arg| !arg.start_with?('--') } || '/tmp/sample-feed.zip'
+verbose = ARGV.include?('--verbose')
+
 GtfsReader.config do
-  # verbose true # TODO: uncomment for verbose output
+  verbose verbose
   return_hashes true
 
   sources do
     sample do
-      path LOCAL_PATH
-      before { |etag| puts "Processing source with tag #{etag}..." }
+      path zip_path
+      before { |id| puts "Processing feed #{id}..." }
       handlers do
         agency { |row| puts "Read Agency: #{row[:agency_name]}" }
         routes { |row| puts "Read Route: #{row[:route_long_name]}" }

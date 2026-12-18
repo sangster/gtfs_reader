@@ -1,11 +1,16 @@
-.ruby-version
-
-coverage
-coverage.data
-rdoc
-doc
-.yardoc
-.bundle
-pkg
-.idea/
+# Bundler / gems
+/.bundle/
+/.gem/
+/pkg/
 /*.gem
+
+# Generated docs and reports
+/.yardoc/
+/doc/
+/coverage/
+
+# Tooling
+/.direnv/
+/.rspec_status
+/.idea/
+.ruby-version
