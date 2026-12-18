@@ -1,114 +1,80 @@
 # frozen_string_literal: true
 
 require_relative 'configuration'
-require_relative 'config/feed_definition'
-require_relative 'config/sources'
-require_relative 'source_updater'
+require_relative 'feed'
 
-# Reads General Transit Feed Specification (GTFS) zip files.
+# Reads GTFS (General Transit Feed Specification) feeds.
 #
-# Configure the feeds to read with {GtfsReader.config}, then read them with
-# {GtfsReader.update} or {GtfsReader.update_all!}.
+# @example Reading a feed once
+#   GtfsReader.open('google_transit.zip') do |feed|
+#     feed.each(:stops) { |stop| puts stop[:stop_name] }
+#   end
 #
-# @see https://gtfs.org/documentation/schedule/reference/
+# @example Configuring sources to read
+#   GtfsReader.configure do |config|
+#     config.source(:halifax) do |source|
+#       source.url = 'https://example.com/halifax.zip'
+#       source.on(:stops) { |stop| puts stop[:stop_name] }
+#     end
+#   end
+#   GtfsReader.update(:halifax)
 module GtfsReader
-  module_function
-
-  # @overload config(*args, &block)
-  #   Configure GtfsReader. Subsequent calls modify the same configuration.
-  #
-  #   @param args [Array] arguments passed to the block, after the
-  #     configuration itself
-  #   @yield a block +instance_exec+ed on the configuration
-  #   @yieldparam config [Configuration] the configuration
-  #   @return [Configuration] the configuration
-  #
-  # @overload config
-  #   @return [Configuration] the configuration
-  #
-  # @raise [ArgumentError] if arguments are given without a block
-  # @see Configuration
-  def config(*args, &)
-    @config ||= create_config
-
-    if block_given?
-      @config.instance_exec(@config, *args, &)
-    elsif args.any?
-      raise ArgumentError, 'arguments given without a block'
+  class << self
+    # @return [Configuration] the default configuration, used by
+    #   {GtfsReader.update} and {GtfsReader.update_all}
+    def config
+      @config ||= Configuration.new
     end
-    @config
-  end
 
-  # Discard the current configuration, so the next call to {config} starts
-  # fresh. Mostly useful in tests.
-  #
-  # @return [void]
-  def reset_config!
-    @config = nil
-  end
-
-  # Read every configured source.
-  #
-  # @return [void]
-  # @see update
-  def update_all!
-    config.sources.names.each { |name| update(name) }
-  end
-
-  # Read the named source, passing its rows to the source's handlers.
-  #
-  # Unless the +verbose+ setting is on, only warnings and errors are logged
-  # while doing so, such as the duplicate values found by
-  # +check_unique :warn+.
-  #
-  # @param name [Symbol] the name of the source to read
-  # @return [void]
-  # @raise [UnknownSourceError] if no source has the given name
-  def update(name)
-    if config.verbose
-      update_verbosely(name)
-    else
-      Log.quiet { update_verbosely(name) }
+    # Configure the default {Configuration}.
+    #
+    # @yieldparam config [Configuration] the default configuration
+    # @return [Configuration] the default configuration
+    def configure
+      yield config if block_given?
+      config
     end
-  end
 
-  # Read the named source, logging its progress regardless of the +verbose+
-  # setting.
-  #
-  # @param (see update)
-  # @return [void]
-  # @raise (see update)
-  def update_verbosely(name)
-    updater = source_updater(name)
-
-    Log.info { Log.underline("Updating #{Log.color(name, :green)}") }
-    updater.update
-    Log.info { "Finished updating #{Log.color(name, :green)}" }
-  rescue SkipSourceError => e
-    Log.info do
-      message = e.message == e.class.name ? '' : ": #{e.message}"
-      "#{Log.color('Skipping', :red)} #{Log.color(name, :yellow)}#{message}"
+    # Discard the default {Configuration}, replacing it with a new one.
+    #
+    # @return [void]
+    def reset_config!
+      @config = nil
     end
-  end
 
-  # @param name [Symbol] the name of a source
-  # @return [SourceUpdater] an updater for the named source, using the current
-  #   configuration
-  # @raise [UnknownSourceError] if no source has the given name
-  def source_updater(name)
-    source = config.sources[name] or raise UnknownSourceError, "No source named '#{name}'"
+    # Read a source from the default {Configuration}.
+    #
+    # @param name [Symbol] the name of the source
+    # @return [void]
+    # @raise (see Configuration#update)
+    def update(name)
+      config.update(name)
+    end
 
-    SourceUpdater.new(name, source, parse: !config.skip_parsing,
-                                    hash: config.return_hashes ? true : false,
-                                    check_unique: config.check_unique || false)
-  end
+    # Read every source in the default {Configuration}.
+    #
+    # @return [void]
+    # @raise (see Configuration#update_all)
+    def update_all
+      config.update_all
+    end
 
-  # @return [Configuration] a new configuration, with GtfsReader's settings
-  def create_config
-    Configuration.new.tap do |cfg|
-      cfg.parameter(:verbose, :skip_parsing, :return_hashes, :check_unique)
-      cfg.block_parameter(:sources, Config::Sources)
-      cfg.block_parameter(:feed_definition, Config::FeedDefinition)
+    # Open a feed. See {Feed.open}.
+    #
+    # @param location (see Feed#initialize)
+    # @param feed_definition (see Feed#initialize)
+    # @param http (see Feed#initialize)
+    # @yieldparam feed [Feed] the open feed
+    # @return [Feed, Object] the feed, or the block's result
+    def open(location, feed_definition: default_feed_definition, http: config.http, &)
+      Feed.open(location, feed_definition:, http:, &)
+    end
+
+    # @return [Config::FeedDefinition] the frozen definition of every file in
+    #   the GTFS reference. Use {Config::FeedDefinition#customize} to extend
+    #   it.
+    def default_feed_definition
+      Config::Defaults::FEED_DEFINITION
     end
   end
 end

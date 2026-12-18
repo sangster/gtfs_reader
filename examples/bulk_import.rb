@@ -12,25 +12,21 @@ zip_path = ARGV.first || '/tmp/sample-feed.zip'
 # Stands in for a database table of the feeds already imported.
 imported_feeds = []
 
-GtfsReader.config do
-  sources do
-    sample do
-      path zip_path
+GtfsReader.configure do |config|
+  config.source(:sample) do |source|
+    source.path = zip_path
 
-      before do |id|
-        next false if imported_feeds.include?(id)
+    # Returning false skips the feed.
+    source.before do |identifier|
+      next false if imported_feeds.include?(identifier)
 
-        imported_feeds << id
-      end
+      imported_feeds << identifier
+    end
 
-      handlers(bulk: 100) do
-        stops do
-          bulk do |values, count, total, columns|
-            records = values.map { |row| columns.zip(row).to_h }
-            puts "Imported #{count} stops (#{total} so far), e.g. #{records.first[:stop_name]}"
-          end
-        end
-      end
+    # Raw strings, as a database would be given them.
+    source.on_batch(:stops, size: 100, parse: false) do |batch|
+      records = batch.rows.map { |row| batch.columns.zip(row).to_h }
+      puts "Imported #{batch.size} stops (#{batch.total} so far), e.g. #{records.first[:stop_name]}"
     end
   end
 end

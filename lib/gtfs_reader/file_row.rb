@@ -2,40 +2,50 @@
 
 module GtfsReader
   # A single row read from a file in a feed.
+  #
+  # Values are parsed by their column's parser when first read, and cached.
   class FileRow
-    # @return [Integer] the zero-based index of this row among the file's data
-    #   rows (excluding the header row)
+    # @return [Integer] the line of this row in the file, counting the header
+    #   row as line 1. Each row counts as one line, even if a quoted value
+    #   in it contains line breaks.
     attr_reader :line_number
 
     # @return [Array<Symbol>] the names of the columns in this row
     attr_reader :headers
 
-    # @param line_number [Integer] the zero-based index of this row among the
-    #   file's data rows
+    # @param line_number [Integer] the line of this row in the file, counting
+    #   the header row as line 1
     # @param headers [Array<Symbol>] the names of the columns in this row
     # @param data [CSV::Row, Hash{Symbol => String}] the raw data for this row
     # @param definition [Config::FileDefinition] the definition of the file's
     #   columns
-    # @param do_parse [Boolean] if values should be parsed by their column's
+    # @param parse [Boolean] if values should be parsed by their column's
     #   parser. Otherwise, the raw values are returned.
-    def initialize(line_number, headers, data, definition, do_parse)
+    def initialize(line_number, headers, data, definition, parse: true)
       @line_number = line_number
       @headers = headers
       @data = data
       @definition = definition
-      @do_parse = do_parse
+      @parse = parse
       @parsed = {}
       @parsing = []
     end
 
+    # Fetch a column's value. Parsers may use this to refer to other columns
+    # in the same row.
+    #
+    # A column which is defined, but missing from the file, has a value of
+    # +nil+, or whatever its parser makes of +nil+.
+    #
     # @param column [Symbol] the name of the column to fetch
     # @return [Object] the value of the column in this row, parsed by the
     #   column's parser unless parsing is disabled
     # @raise [ParserRecursionError] if the column's parser refers back to the
     #   column itself, directly or through other columns' parsers
+    # @raise [InvalidValueError] if the column's parser can't parse the value
     # @see #raw
     def [](column)
-      return raw(column) unless @do_parse
+      return raw(column) unless @parse
       return @parsed[column] if @parsed.key?(column)
 
       @parsed[column] = parse(column)
@@ -45,13 +55,6 @@ module GtfsReader
     # @return [Boolean] if this row has the given column
     def col?(column)
       @headers.include?(column)
-    end
-
-    # @param column [Symbol] the name of a column
-    # @return [Boolean] if the file's definition includes the given column,
-    #   whether or not it appears in this row
-    def defined_col?(column)
-      !@definition[column].nil?
     end
 
     # @param column [Symbol] the name of the column to fetch
@@ -75,51 +78,26 @@ module GtfsReader
     private
 
     def parse(column)
-      definition = @definition[column]
-      return raw(column) unless definition
-
-      if @parsing.include?(column)
-        cycle = [*@parsing.drop_while { |c| c != column }, column].join(' -> ')
-        raise ParserRecursionError, "Parser for '#{column}' refers to itself: #{cycle}"
-      end
+      definition = @definition[column] or return raw(column)
+      check_recursion(column)
 
       begin
         @parsing.push(column)
-        ParserContext.new(self).instance_exec(raw(column), &definition.parser)
+        definition.parse(raw(column), self)
+      rescue InvalidValueError => e
+        raise if e.located?
+
+        raise e.locate(filename: @definition.filename, column:, line: line_number)
       ensure
         @parsing.pop
       end
     end
 
-    # The context in which a column's parser is evaluated. Any method call
-    # returns the value of the column with that name in the current row.
-    #
-    # Columns which are defined in the file's definition but missing from the
-    # file have a value of +nil+.
-    class ParserContext
-      # @param file_row [FileRow] the row being parsed
-      def initialize(file_row)
-        @file_row = file_row
-      end
+    def check_recursion(column)
+      return unless @parsing.include?(column)
 
-      # @return [Object] the value of the column named after the called method
-      # @raise [NoMethodError] if no such column exists
-      def method_missing(column, *args)
-        return super unless args.empty? && column?(column)
-
-        @file_row.col?(column) ? @file_row[column] : nil
-      end
-
-      # @return [Boolean] if a column named +name+ exists
-      def respond_to_missing?(name, include_private = false)
-        column?(name) || super
-      end
-
-      private
-
-      def column?(name)
-        @file_row.col?(name) || @file_row.defined_col?(name)
-      end
+      cycle = [*@parsing.drop_while { |c| c != column }, column].join(' -> ')
+      raise ParserRecursionError, "Parser for '#{column}' refers to itself: #{cycle}"
     end
   end
 end

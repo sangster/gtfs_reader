@@ -33,6 +33,7 @@ Gem::Specification.new do |spec|
 
   # Both were default gems before Ruby 3.4/4.0 made them bundled gems, so they
   # must now be declared explicitly.
+  spec.add_dependency 'bigdecimal', '>= 3.1'
   spec.add_dependency 'csv', '~> 3.2'
   spec.add_dependency 'logger', '~> 1.5'
   spec.add_dependency 'rubyzip', '>= 2.3', '< 4'

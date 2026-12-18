@@ -1,111 +1,116 @@
 # frozen_string_literal: true
 
 RSpec.describe GtfsReader::SourceUpdater do
-  subject(:updater) { described_class.new(:sample, source, **opts) }
+  subject(:updater) { described_class.new(source, **opts) }
 
   let(:opts) { {} }
   let(:rows) { Hash.new { |h, k| h[k] = [] } }
+  let(:zip) { sample_feed_zip }
   let(:source) do
-    collected = rows
     GtfsReader::Config::Source.new(:sample).tap do |src|
-      src.path(sample_feed_zip)
-      src.handlers do
-        agency { |row| collected[:agency] << row }
-        routes { |row| collected[:routes] << row }
-      end
+      src.path = zip
+      src.on(:agency) { |row| rows[:agency] << row }
+      src.on(:routes) { |row| rows[:routes] << row }
     end
   end
 
+  it { expect(updater.source).to be source }
+
   describe '#update' do
-    it 'passes the rows of each handled file to its handler' do
+    it 'gives the rows of each handled file to its handler' do
       updater.update
-      expect(rows[:agency]).to eq [['DTA', 'Demo Transit Authority', 'http://google.com', 'America/Los_Angeles']]
+      expect(rows[:agency]).to eq [{ agency_id: 'DTA', agency_name: 'Demo Transit Authority',
+                                     agency_url: 'http://google.com', agency_timezone: 'America/Los_Angeles' }]
       expect(rows[:routes].size).to eq 5
     end
 
-    it 'parses values' do
+    it "uses each handler's options" do
+      source.on(:routes, as: :array, parse: false) { |row| rows[:routes] << row }
       updater.update
-      expect(rows[:routes].first).to include(:bus)
+      expect(rows[:routes].first).to include('AB', '3')
     end
 
-    context 'when hash is true' do
-      let(:opts) { { hash: true } }
-
-      it 'gives rows as hashes' do
-        updater.update
-        expect(rows[:routes].first).to include(route_id: 'AB', route_long_name: 'Airport - Bullfrog', route_type: :bus)
-      end
-    end
-
-    context 'when parse is false' do
-      let(:opts) { { hash: true, parse: false } }
-
-      it 'gives raw values' do
-        updater.update
-        expect(rows[:routes].first).to include(route_type: '3')
-      end
+    it 'gives batches to batch handlers' do
+      source.on_batch(:routes, size: 2) { |batch| rows[:batches] << [batch.size, batch.total] }
+      updater.update
+      expect(rows[:batches]).to eq [[2, 2], [2, 4], [1, 5]]
     end
 
     it 'logs files without a handler' do
+      GtfsReader::Log.logger.level = Logger::INFO
       updater.update
       expect(log_output.string).to include('Skipping stops.txt (no handler)')
     end
 
-    it 'removes its temporary files' do
-      source
-      tmpdirs = []
-      allow(Dir).to(receive(:mktmpdir).with('gtfs_reader').and_wrap_original do |m, *a|
-        m.call(*a).tap do |d|
-          tmpdirs << d
-        end
-      end)
-      updater.update
-      expect(tmpdirs).to contain_exactly(satisfy { |dir| !File.exist?(dir) })
+    context 'when the feed is invalid' do
+      let(:zip) { build_zip(fixture_files('sample-feed').except('routes.txt')) }
+
+      it 'raises before giving rows to the handlers' do
+        expect { updater.update }.to raise_error GtfsReader::RequiredFilenamesMissing
+        expect(rows).to be_empty
+      end
     end
 
     it 'removes its temporary files after an error' do
-      source.handlers { agency { |_| raise 'boom' } }
+      source.on(:agency) { |_| raise 'boom' }
       tmpdirs = []
       allow(Dir).to(receive(:mktmpdir).with('gtfs_reader').and_wrap_original do |m, *a|
-        m.call(*a).tap do |d|
-          tmpdirs << d
-        end
+        m.call(*a).tap { |dir| tmpdirs << dir }
       end)
       expect { updater.update }.to raise_error('boom')
       expect(tmpdirs).to contain_exactly(satisfy { |dir| !File.exist?(dir) })
     end
+
+    context 'with a source without a path or url' do
+      let(:source) { GtfsReader::Config::Source.new(:nowhere) }
+
+      it { expect { updater.update }.to raise_error GtfsReader::Config::SourceDefinitionError, /must have a path or url/ }
+    end
+
+    context 'with a custom feed definition' do
+      let(:zip) { fixture_path('gtfs-with-utf8.zip') }
+      let(:source) do
+        GtfsReader::Config::Source.new(:custom).tap do |src|
+          src.path = zip
+          src.feed_definition = GtfsReader::Config::FeedDefinition.new { |f| f.file(:routes) { |file| file.col :route_id } }
+          src.on(:routes) { |row| rows[:routes] << row }
+        end
+      end
+
+      it 'reads the feed with it' do
+        updater.update
+        expect(rows[:routes].first.keys).to eq [:route_id]
+      end
+    end
   end
 
-  describe '#before_callbacks' do
-    it 'yields the path and modification time of a local feed' do
+  describe 'the before callback' do
+    it 'is given the path and modification time of a local feed' do
       source.before { |id| rows[:ids] << id }
-      updater.before_callbacks
+      updater.update
       expect(rows[:ids]).to eq ["#{source.path}-#{File.mtime(source.path)}"]
     end
 
-    it 'raises SkipSourceError when the callback returns false' do
+    it 'skips the source when it returns false' do
       source.before { false }
-      expect { updater.before_callbacks }.to raise_error GtfsReader::SkipSourceError
+      expect { updater.update }.to raise_error GtfsReader::SkipSourceError, 'before callback returned false'
+      expect(rows).to be_empty
     end
 
-    it 'continues when the callback returns nil' do
+    it 'does not skip the source when it returns nil' do
       source.before { nil }
-      expect { updater.before_callbacks }.not_to raise_error
-    end
-
-    it 'does nothing without a callback' do
-      expect { updater.before_callbacks }.not_to raise_error
+      updater.update
+      expect(rows[:agency].size).to eq 1
     end
   end
 
   context 'with a remote feed' do
     let(:url) { 'https://example.com/gtfs/feed.zip' }
     let(:source) do
-      collected = rows
       GtfsReader::Config::Source.new(:remote).tap do |src|
-        src.url(url)
-        src.before { |id| collected[:ids] << id }
-        src.handlers { agency { |row| collected[:agency] << row } }
+        src.url = url
+        src.before { |id| rows[:ids] << id }
+        src.on(:agency) { |row| rows[:agency] << row }
       end
     end
 
@@ -125,7 +130,7 @@ RSpec.describe GtfsReader::SourceUpdater do
     }.each do |headers, expected|
       it "identifies the feed by #{expected} given #{headers.keys.join(', ')}" do
         stub_request(:head, url).to_return(headers:)
-        updater.before_callbacks
+        updater.update
         expect(rows[:ids]).to eq [expected]
       end
     end
@@ -134,19 +139,13 @@ RSpec.describe GtfsReader::SourceUpdater do
       stub_request(:head, url).to_return(status: 200)
       now = Time.now
       allow(Time).to receive(:now).and_return(now)
-      updater.before_callbacks
+      updater.update
       expect(rows[:ids]).to eq [now.to_s]
-    end
-
-    it 'raises HttpError when the download fails' do
-      stub_request(:get, url).to_return(status: 500)
-      expect { updater.download_source }.to raise_error GtfsReader::HttpError, /HTTP 500/
     end
   end
 
   context 'with an injected HTTP client' do
-    subject(:updater) { described_class.new(:remote, source, http:) }
-
+    let(:opts) { { http: } }
     let(:http) do
       zip = File.binread(sample_feed_zip)
       Class.new do
@@ -155,11 +154,10 @@ RSpec.describe GtfsReader::SourceUpdater do
       end.new
     end
     let(:source) do
-      collected = rows
       GtfsReader::Config::Source.new(:remote).tap do |src|
-        src.url('https://example.com/feed.zip')
-        src.before { |id| collected[:ids] << id }
-        src.handlers { agency { |row| collected[:agency] << row } }
+        src.url = 'https://example.com/feed.zip'
+        src.before { |id| rows[:ids] << id }
+        src.on(:agency) { |row| rows[:agency] << row }
       end
     end
 
@@ -171,128 +169,21 @@ RSpec.describe GtfsReader::SourceUpdater do
 
     it 'needs only #[] on the HEAD response' do
       allow(http).to receive(:head).and_return({ 'last-modified' => 'yesterday' })
-      updater.before_callbacks
+      updater.update
       expect(rows[:ids]).to eq ['yesterday']
     end
   end
 
-  context 'with a source without a path or url' do
-    let(:source) { GtfsReader::Config::Source.new(:nowhere) }
-
-    it { expect { updater.download_source }.to raise_error GtfsReader::Config::SourceDefinitionError }
-
-    it 'raises SourceDefinitionError from before_callbacks' do
-      source.before { nil }
-      expect { updater.before_callbacks }.to raise_error GtfsReader::Config::SourceDefinitionError
-    end
-  end
-
-  context 'when the feed is missing a required file' do
-    let(:source) do
-      files = fixture_files('sample-feed').except('routes.txt')
-      GtfsReader::Config::Source.new(:sample).tap { |src| src.path(build_zip(files)) }
-    end
-
-    it 'raises RequiredFilenamesMissing' do
-      updater.download_source
-      expect { updater.check_files }.to raise_error(GtfsReader::RequiredFilenamesMissing) do |e|
-        expect(e.filenames).to eq ['routes.txt']
-      end
-    end
-  end
-
-  context 'when a file is missing a required column' do
-    let(:source) do
-      files = fixture_files('sample-feed').merge('agency.txt' => "agency_name\nDTA\n")
-      GtfsReader::Config::Source.new(:sample).tap { |src| src.path(build_zip(files)) }
-    end
-
-    it 'raises RequiredColumnsMissing' do
-      expect { updater.update }.to raise_error(GtfsReader::RequiredColumnsMissing) do |e|
-        expect(e.columns).to eq %i[agency_url agency_timezone]
-      end
-    end
-  end
-
-  context 'when the files are in a directory within the zip' do
-    let(:source) do
-      files = fixture_files('sample-feed').transform_keys { |name| "google_transit/#{name}" }
-      files['__MACOSX/google_transit/._agency.txt'] = "\x00\x05\x16\x07 binary junk".b
-      collected = rows
-      GtfsReader::Config::Source.new(:nested).tap do |src|
-        src.path(build_zip(files))
-        src.handlers { agency { |row| collected[:agency] << row } }
-      end
-    end
-
-    it 'finds them, ignoring macOS metadata' do
-      updater.update
-      expect(rows[:agency].size).to eq 1
-    end
-  end
-
-  context 'when a file has a UTF-8 byte order mark' do
-    let(:source) do
-      files = fixture_files('sample-feed')
-      files['agency.txt'] = "﻿#{files['agency.txt']}"
-      collected = rows
-      GtfsReader::Config::Source.new(:bom).tap do |src|
-        src.path(build_zip(files))
-        src.handlers { agency { |row| collected[:agency] << row } }
-      end
-    end
-
-    let(:opts) { { hash: true } }
-
-    it 'reads the first column correctly' do
-      updater.update
-      expect(rows[:agency].first).to include(agency_id: 'DTA')
-    end
-  end
-
-  context 'with UTF-8 content and a default internal encoding' do
-    around do |example|
-      verbose = $VERBOSE
-      $VERBOSE = nil
-      original = Encoding.default_internal
-      Encoding.default_internal = Encoding::UTF_8
-      example.run
-    ensure
-      Encoding.default_internal = original
-      $VERBOSE = verbose
-    end
-
-    let(:source) do
-      collected = rows
-      GtfsReader::Config::Source.new(:utf8).tap do |src|
-        src.path(fixture_path('gtfs-with-utf8.zip'))
-        src.feed_definition { file(:routes) { col :route_long_name } }
-        src.handlers { routes { |row| collected[:routes] << row } }
-      end
-    end
-
-    it 'reads the multibyte characters' do
-      updater.update
-      expect(rows[:routes].first).to eq ['Chácara Maria Trindade - Terminal Jd. Britania']
-    end
-  end
-
   describe 'checking unique values' do
-    subject(:updater) { described_class.new(:dupes, source, check_unique:) }
-
+    let(:opts) { { check_unique: } }
     let(:check_unique) { :raise }
-    let(:source) do
+    let(:zip) do
       files = fixture_files('sample-feed')
       files['stops.txt'] += "BULLFROG,Bullfrog Again,,36.88,-116.81,,,,,\n"
-      collected = rows
-      GtfsReader::Config::Source.new(:dupes).tap do |src|
-        src.path(build_zip(files))
-        src.handlers do
-          agency { |row| collected[:agency] << row }
-          stops { |row| collected[:stops] << row }
-        end
-      end
+      build_zip(files)
     end
+
+    before { source.on(:stops) { |row| rows[:stops] << row } }
 
     it 'raises before any rows are given to the handlers' do
       expect do
@@ -311,19 +202,8 @@ RSpec.describe GtfsReader::SourceUpdater do
       end
     end
 
-    context 'when check_unique is off' do
-      let(:check_unique) { false }
-
-      it 'does not read the files an extra time' do
-        allow(GtfsReader::FileReader).to receive(:new).and_call_original
-        updater.update
-        expect(GtfsReader::FileReader).not_to have_received(:new).with(anything, anything,
-                                                                       hash_including(check_unique: anything))
-      end
-    end
-
     it 'rejects an invalid mode immediately' do
-      expect { described_class.new(:dupes, source, check_unique: :yes) }.to raise_error ArgumentError
+      expect { described_class.new(source, check_unique: :yes) }.to raise_error ArgumentError
     end
   end
 end

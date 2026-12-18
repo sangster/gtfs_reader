@@ -6,7 +6,7 @@ RSpec.describe GtfsReader::FileReader do
   let(:opts) { {} }
   let(:data) { "ha,hb\n1,1\n2,2\n3,3\n4,4\n" }
   let(:definition) do
-    GtfsReader::Config::FileDefinition.new(:test_file).tap do |d|
+    GtfsReader::Config::FileDefinition.new(:test_file) do |d|
       d.col :ha, &d.output_map({ one: '1', two: '2' }, :default)
       d.col :hb, required: true
     end
@@ -43,8 +43,8 @@ RSpec.describe GtfsReader::FileReader do
 
     context 'with a parser which refers to another column' do
       let(:definition) do
-        GtfsReader::Config::FileDefinition.new(:test_file).tap do |d|
-          d.col(:ha) { |i| hb.to_i.even? ? :even : (i.to_i * 10) }
+        GtfsReader::Config::FileDefinition.new(:test_file) do |d|
+          d.col(:ha) { |i, row| row[:hb].to_i.even? ? :even : (i.to_i * 10) }
           d.col :hb
         end
       end
@@ -54,8 +54,8 @@ RSpec.describe GtfsReader::FileReader do
   end
 
   describe '#shift' do
-    it 'returns FileRows, numbered from zero' do
-      expect([reader.shift, reader.shift].map(&:line_number)).to eq [0, 1]
+    it 'returns FileRows, numbered by line, counting the header as line 1' do
+      expect([reader.shift, reader.shift].map(&:line_number)).to eq [2, 3]
     end
 
     context 'with one row' do
@@ -147,7 +147,7 @@ RSpec.describe GtfsReader::FileReader do
 
   describe 'checking unique values' do
     let(:definition) do
-      GtfsReader::Config::FileDefinition.new(:stops).tap do |d|
+      GtfsReader::Config::FileDefinition.new(:stops) do |d|
         d.col :stop_id, unique: true
         d.col :code, unique: true
         d.col :name

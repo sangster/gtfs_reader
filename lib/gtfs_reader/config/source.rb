@@ -2,138 +2,195 @@
 
 require_relative 'feed_definition'
 require_relative 'defaults/gtfs_feed_definition'
-require_relative '../feed_handler'
-require_relative '../bulk_feed_handler'
+require_relative '../handlers'
 
 module GtfsReader
   module Config
-    # A single source of GTFS data: where to find a feed, how it is structured,
-    # and what to do with each of its rows.
-    #
-    # Sources are usually created via {Sources}, inside {GtfsReader.config}.
+    # A GTFS feed to read, where to find it, and how to handle its files.
     #
     # @example
-    #   GtfsReader.config do
-    #     sources do
-    #       my_city do
-    #         url 'https://example.com/gtfs.zip'
-    #         before { |id| puts "Reading feed #{id}" }
-    #         handlers do
-    #           stops { |row| puts row[:stop_name] }
-    #         end
-    #       end
-    #     end
+    #   config.source(:halifax) do |source|
+    #     source.title = 'Halifax Transit'
+    #     source.url = 'https://example.com/halifax.zip'
+    #
+    #     source.before { |identifier| !ImportedFeed.exists?(identifier:) }
+    #
+    #     source.on(:stops) { |stop| puts stop[:stop_name] }
+    #     source.on_batch(:trips, size: 500) { |batch| Trip.insert_all(batch.rows) }
     #   end
+    #
+    # @see Configuration#source
     class Source
-      # @return [Symbol] the name of this source
+      # The default number of rows in each batch given to an {#on_batch}
+      # handler.
+      DEFAULT_BATCH_SIZE = 1_000
+
+      # @return [Symbol] the name of the source
       attr_reader :name
 
-      # @param name [Symbol] the name of this source
+      # @return [String, nil] a human-readable name for the source
+      attr_accessor :title
+
+      # @return [String, nil] the URL of the feed's zip file
+      attr_reader :url
+
+      # @return [String, nil] the path of the feed's zip file on the local
+      #   filesystem
+      attr_reader :path
+
+      # @return [FeedDefinition] the definition of the files and columns to
+      #   read. Defaults to {Defaults::FEED_DEFINITION}.
+      attr_reader :feed_definition
+
+      # @return [Proc, nil] the callback given to {#before}
+      attr_reader :before_callback
+
+      # @param name [Symbol] the name of the source
       def initialize(name)
         @name = name
         @feed_definition = Defaults::FEED_DEFINITION
-        @feed_handler = FeedHandler.new { nil }
+        @handlers = {}
         @title = nil
         @url = nil
         @path = nil
-        @before = nil
+        @before_callback = nil
       end
 
-      # @param title [String, nil] if given, used as the title of this source
-      # @return [String, nil] the human-readable title of this source
-      def title(title = nil)
-        @title = title unless title.nil?
-        @title
-      end
-
-      # The URL of a remote feed. Mutually exclusive with {#path}.
-      #
-      # @param url [String, nil] if given, used as the URL of this source's zip
-      #   file. Only +http+ and +https+ URLs are supported.
-      # @return [String, nil] the URL of this source's zip file
+      # @param url [String] the URL of the feed's zip file
       # @raise [SourceDefinitionError] if a {#path} has already been given
-      def url(url = nil)
-        unless url.nil?
-          raise SourceDefinitionError, 'path already specified' if @path
+      def url=(url)
+        raise SourceDefinitionError, "Source #{name} already has a path" if @path
 
-          @url = url
-        end
-        @url
+        @url = url
       end
 
-      # The path to a feed on the local filesystem. Mutually exclusive with
-      # {#url}.
-      #
-      # @param path [String, nil] if given, used as the path of this source's
-      #   zip file
-      # @return [String, nil] the path of this source's zip file
+      # @param path [String, Pathname] the path of the feed's zip file
       # @raise [SourceDefinitionError] if a {#url} has already been given
-      def path(path = nil)
-        unless path.nil?
-          raise SourceDefinitionError, 'url already specified' if @url
+      def path=(path)
+        raise SourceDefinitionError, "Source #{name} already has a url" if @url
 
-          @path = path
-        end
-        @path
+        @path = path&.to_s
       end
 
-      # @return [String, nil] the {#url} or {#path} used as the GTFS source
+      # @return [String, nil] the {#url} or {#path} of the feed's zip file
       def location
         url || path
       end
 
-      # Get, or set, a block to call before the source is read.
+      # Set the feed definition used to read this source.
       #
-      # @yieldparam identifier [String] a string which identifies this version
-      #   of the feed: the HTTP +ETag+ (or a fallback) for a {#url}, or the path
-      #   and modification time for a {#path}. Use it to avoid processing the
-      #   same feed twice.
-      # @yieldreturn [Object] +false+ to skip this source. Raising
-      #   {GtfsReader::SkipSourceError} also skips the source, with a message.
-      # @return [Proc, nil] the block
-      def before(&block)
-        @before = block if block
-        @before
-      end
-
-      # Get, or replace, the definition of the files and columns in this
-      # source's feed. Defaults to {Defaults::FEED_DEFINITION}.
-      #
-      # @yield a block +instance_exec+ed on a new {FeedDefinition}, which
-      #   replaces the current one
-      # @yieldparam feed [FeedDefinition] the new definition
-      # @return [FeedDefinition] the feed definition
-      def feed_definition(&)
-        @feed_definition = FeedDefinition.new.tap { |feed| feed.instance_exec(feed, &) } if block_given?
-        @feed_definition
-      end
-
-      # Get, or replace, the handlers which receive the rows read from this
-      # source's files.
-      #
-      # @example Row-by-row handlers
-      #   handlers do
-      #     stops { |row| Stop.create!(row) }
+      # @example
+      #   source.feed_definition = GtfsReader.default_feed_definition.customize do |feed|
+      #     feed.file(:stops) { |file| file.col :municipality }
       #   end
       #
-      # @example Bulk handlers, with an argument passed to the block
-      #   handlers(Stop, bulk: 1000) do |model|
-      #     stops do
-      #       bulk { |rows, count, total, columns| model.insert_all(rows) }
-      #     end
-      #   end
-      #
-      # @param args [Array] arguments passed to the block
-      # @param bulk [Integer, nil] if given, rows are given to the handlers in
-      #   batches of up to this many rows. See {BulkFeedHandler}.
-      # @yield a block, +instance_exec+ed on a DSL where each method call
-      #   defines a handler for the file of the same name
-      # @return [FeedHandler, BulkFeedHandler] the handler
-      def handlers(*args, bulk: nil, &)
-        if block_given?
-          @feed_handler = bulk ? BulkFeedHandler.new(bulk, args, &) : FeedHandler.new(args, &)
+      # @param definition [FeedDefinition]
+      # @raise [SourceDefinitionError] if a handler has already been defined
+      #   for a file which isn't in the new definition
+      def feed_definition=(definition)
+        unknown = @handlers.keys.reject { |file| definition[file] }
+        unless unknown.empty?
+          raise SourceDefinitionError,
+                "Handlers are defined for files not in the feed definition: #{unknown.join(', ')}"
         end
-        @feed_handler
+
+        @feed_definition = definition
+      end
+
+      # Set a callback to be called before the source is read, to decide
+      # whether to read it.
+      #
+      # The callback is given an identifier for the current version of the
+      # feed: its +ETag+, +Last-Modified+, or +Content-Length+ header, for a
+      # remote feed, or its path and modification time for a local one. If
+      # the callback returns +false+, or raises {SkipSourceError}, the source
+      # is skipped.
+      #
+      # @yieldparam identifier [String] identifies the current version of the
+      #   feed
+      # @yieldreturn [Boolean] +false+ to skip the source
+      # @return [Proc] the callback
+      # @raise [ArgumentError] if no block is given
+      def before(&block)
+        raise ArgumentError, 'no block given' unless block
+
+        @before_callback = block
+      end
+
+      # Handle each row of a file, one at a time.
+      #
+      # Defining a handler for a file replaces any earlier handler for it.
+      # Files without a handler are not read.
+      #
+      # @param file [Symbol] the name of the file, without its extension
+      # @param as [:hash, :array] if rows are a +Hash+ of column names to
+      #   values, or an +Array+ of values in the order of the file's columns
+      # @param parse [Boolean] if values are parsed by their column's parser.
+      #   Otherwise, they are the file's raw +String+ values.
+      # @yieldparam row [Hash, Array] a row of the file
+      # @return [void]
+      # @raise [ArgumentError] if the file isn't in the {#feed_definition}, an
+      #   option is invalid, or no block is given
+      def on(file, as: :hash, parse: true, &block)
+        add_handler(file, block) do
+          Handlers::RowHandler.new(callback: block, format: Handlers.check_format(as), parse:)
+        end
+      end
+
+      # Handle the rows of a file in batches. Useful for inserting rows into
+      # a database in bulk.
+      #
+      # Defining a handler for a file replaces any earlier handler for it.
+      # Files without a handler are not read.
+      #
+      # @example
+      #   source.on_batch(:stops, size: 500) do |batch|
+      #     Stop.import(batch.columns, batch.rows)
+      #     puts "Imported #{batch.total} stops"
+      #   end
+      #
+      # @param file [Symbol] the name of the file, without its extension
+      # @param size [Integer] the most rows in each batch
+      # @param as [:array, :hash] if rows are an +Array+ of values in the
+      #   order of {Batch#columns}, or a +Hash+ of column names to values
+      # @param parse [Boolean] if values are parsed by their column's parser.
+      #   Otherwise, they are the file's raw +String+ values.
+      # @yieldparam batch [Batch] a batch of rows from the file
+      # @return [void]
+      # @raise [ArgumentError] if the file isn't in the {#feed_definition}, an
+      #   option is invalid, or no block is given
+      def on_batch(file, size: DEFAULT_BATCH_SIZE, as: :array, parse: true, &block)
+        add_handler(file, block) do
+          unless size.is_a?(Integer) && size.positive?
+            raise ArgumentError,
+                  "size must be a positive Integer, not #{size.inspect}"
+          end
+
+          Handlers::BatchHandler.new(callback: block, size:, format: Handlers.check_format(as), parse:)
+        end
+      end
+
+      # @param file [Symbol] the name of a file, without its extension
+      # @return [Handlers::RowHandler, Handlers::BatchHandler, nil] the
+      #   file's handler
+      def handler(file)
+        @handlers[file]
+      end
+
+      # @return [Hash{Symbol => Handlers::RowHandler, Handlers::BatchHandler}]
+      #   the handlers, by the name of their file
+      def handlers
+        @handlers.dup.freeze
+      end
+
+      private
+
+      def add_handler(file, block)
+        raise ArgumentError, 'no block given' unless block
+        raise ArgumentError, "#{file.inspect} is not a file in #{name}'s feed definition" unless feed_definition[file]
+
+        @handlers[file] = yield
+        nil
       end
     end
   end

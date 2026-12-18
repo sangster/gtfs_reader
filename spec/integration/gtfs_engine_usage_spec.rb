@@ -1,60 +1,54 @@
 # frozen_string_literal: true
 
-# Reads a feed the way the gtfs_engine Rails engine does, to ensure changes to
+# Reads a feed the way the gtfs_engine Rails engine will, to ensure changes to
 # gtfs_reader don't break it. See GtfsEngine::Sources in that project.
 RSpec.describe 'Usage by gtfs_engine' do
   let(:imported) { Hash.new { |h, k| h[k] = [] } }
   let(:data_set_ids) { [] }
-  let(:importer) do
-    imports = imported
-    lambda do |model, set_id|
-      proc do
-        bulk do |values, count, total, columns|
-          values.each { |v| v << set_id.id }
-          imports[model] << { columns: columns + [:data_set_id], values:, count:, total: }
+
+  # Stands in for GtfsEngine::Sources#bulk_importer.
+  def import(model, data_set)
+    lambda do |batch|
+      batch.rows.each { |row| row << data_set.id }
+      imported[model] << { columns: batch.columns + [:data_set_id], rows: batch.rows, size: batch.size,
+                           total: batch.total }
+    end
+  end
+
+  before do
+    data_set = Struct.new(:id).new(-1)
+
+    GtfsReader.configure do |config|
+      config.verbose = true
+
+      config.source(:sample) do |source|
+        source.path = sample_feed_zip
+        source.title = 'Sample Feed'
+
+        source.before do |etag|
+          raise GtfsReader::SkipSourceError, "Data Pull already exists for #{etag}" if data_set_ids.include?(etag)
+
+          data_set_ids << etag
+          data_set.id = data_set_ids.size
+        end
+
+        %i[agency stops stop_times].each do |file|
+          source.on_batch(file, size: 3, parse: false, &import(file, data_set))
         end
       end
     end
   end
 
-  before do
-    zip = sample_feed_zip
-    ids = data_set_ids
-    import = importer
-    set_id = Struct.new(:id).new(-1)
-
-    GtfsReader.config do
-      skip_parsing true
-      verbose true
-    end
-
-    GtfsReader.config.sources.__send__(:sample).tap do |source|
-      source.path(zip)
-      source.title('Sample Feed')
-      source.before do |etag|
-        raise GtfsReader::SkipSourceError, "Data Pull already exists for #{etag}" if ids.include?(etag)
-
-        ids << etag
-        set_id.id = ids.size
-      end
-      source.handlers(import, set_id, bulk: 3) do |imp, set|
-        agency(&imp.call(:agency, set))
-        stops(&imp.call(:stops, set))
-        stop_times(&imp.call(:stop_times, set))
-      end
-    end
-  end
-
   it 'imports each file in batches, with mutable rows of raw values' do
-    GtfsReader.update_all!
+    GtfsReader.update_all
 
     expect(imported[:agency]).to eq [{
       columns: %i[agency_id agency_name agency_url agency_timezone data_set_id],
-      values: [['DTA', 'Demo Transit Authority', 'http://google.com', 'America/Los_Angeles', 1]],
-      count: 1, total: 1
+      rows: [['DTA', 'Demo Transit Authority', 'http://google.com', 'America/Los_Angeles', 1]],
+      size: 1, total: 1
     }]
-    expect(imported[:stops].map { |b| [b[:count], b[:total]] }).to eq [[3, 3], [2, 5]]
-    expect(imported[:stop_times].sum { |b| b[:count] }).to eq 8
+    expect(imported[:stops].map { |b| [b[:size], b[:total]] }).to eq [[3, 3], [2, 5]]
+    expect(imported[:stop_times].sum { |b| b[:size] }).to eq 8
   end
 
   it 'skips a feed which has already been imported' do

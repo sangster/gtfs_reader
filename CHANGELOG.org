@@ -10,6 +10,23 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 * [[https://github.com/sangster/gtfs_reader/compare/v4.1.0...v5.0.0][5.0.0]]
 ** Added
 - Support for Ruby 3.2 through 4.0.
+- =GtfsReader.open= and =GtfsReader::Feed=, to read a feed without
+  configuring a source. =Feed#each= yields a file's rows, or returns an
+  =Enumerator= of them, and =Feed#validate= checks the feed's required files
+  and columns.
+- Values are parsed to the types the GTFS reference gives them: =Integer=,
+  =Float=, =BigDecimal= (for currency amounts), =Date=, and the new
+  =GtfsReader::ServiceTime= (for times, which may be past =24:00:00=). Their
+  parsers are in =GtfsReader::Config::Types=, for use in custom definitions.
+  A value which can't be parsed raises the new =GtfsReader::InvalidValueError=,
+  which gives its file, column, and line.
+- =FeedDefinition#customize= returns a changed copy of a definition, to extend
+  the default one with =GtfsReader.default_feed_definition.customize=.
+- Several =GtfsReader::Configuration= objects can be used, besides the default
+  one. Each has its own =#update= and =#update_all=.
+- An =http= setting, to fetch remote feeds with another HTTP library.
+- =GtfsReader::MissingFileError=, raised by =Feed#open_file= for a file which
+  isn't in the feed.
 - =Source#path= specifies a local GTFS zip file to read. It is mutually
   exclusive with =Source#url=.
 - A =Source#before= callback which returns =false= now skips the source, as
@@ -17,14 +34,15 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 - Feeds whose files are inside a directory within the zip file can now be read.
   macOS metadata (=__MACOSX/=) is ignored.
 - =GtfsReader.reset_config!=, ~GtfsReader::Log.logger=~,
-  ~GtfsReader::Log.colorize=~, =Config::Sources#names=,
-  =Config::FileDefinition#column_names=, and =FileRow#to_h=.
+  ~GtfsReader::Log.colorize=~, =Config::FileDefinition#column_names=, and
+  =FileRow#to_h=.
 - A =check_unique= setting, which checks that columns marked =unique= don't
   repeat a value, before any rows are given to handlers. =:warn= logs each
   duplicate; =:raise= raises the new =GtfsReader::DuplicateValueError=. It's
   off by default, since it reads the checked files twice and holds their
-  unique values in memory. =FileReader.new= and =SourceUpdater.new= accept the
-  same option as the =check_unique:= keyword argument.
+  unique values in memory. =Feed#validate=, =FileReader.new=, and
+  =SourceUpdater.new= accept the same option as the =check_unique:= keyword
+  argument.
 - =GtfsReader::ParserRecursionError=, raised when a column's parser refers back
   to its own column, directly or through other columns' parsers.
 - The default feed definition now covers the whole GTFS Schedule reference
@@ -50,20 +68,58 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 - Examples in the =examples/= directory.
 
 ** Changed
+- The configuration DSL is replaced. Blocks are given an object to configure,
+  rather than being evaluated on it with =instance_exec=, so =self=, instance
+  variables, and methods within them are the caller's own. See "Upgrading from
+  4.x" in the README.
+  - =GtfsReader.config { ... }= is now =GtfsReader.configure { |config| ... }=,
+    and settings are attributes: ~config.verbose = true~.
+  - Sources are defined with =config.source(:name) { |source| ... }=, and
+    listed by =config.sources=, a frozen =Hash=. Their attributes are set with
+    ~source.url=~, ~source.path=~, ~source.title=~, and
+    ~source.feed_definition=~.
+  - =Source#handlers= is replaced by =Source#on= (row by row) and
+    =Source#on_batch= (in batches), which are defined per file, so the two can
+    be mixed. A handler for a file which isn't in the feed definition raises
+    =ArgumentError= when it's defined.
+  - The =return_hashes= and =skip_parsing= settings are replaced by the
+    handlers' =as:= and =parse:= options. =on= gives hashes by default, and
+    =on_batch= gives arrays.
+  - A batch handler is a single block, given a =GtfsReader::Batch= with the
+    batch's =rows=, =columns=, =size=, and =total=, instead of the =before=,
+    =read=, and =bulk= callbacks. A batch handler can no longer be missing its
+    block, so =GtfsReader::HandlerMissingError= is gone.
+  - Column parsers are given the row as a second argument, and read other
+    columns with =row[:name]=, rather than calling them as methods. Lambdas
+    which take one argument, like =&:to_sym=, are given only the value.
+  - Feed and file definitions yield themselves to their blocks:
+    =feed.file(:stops) { |file| file.col :stop_id }=. =FeedDefinition#file=
+    always defines a file; look one up with =FeedDefinition#[]=.
+  - =GtfsReader.update_all!= is now =GtfsReader.update_all=.
+- The default feed definition is frozen, along with its files and columns.
+- =bigdecimal= is a new dependency, for currency amounts. Like =csv= and
+  =logger=, which are also dependencies now, it's no longer a default gem in
+  newer versions of Ruby.
+- =SourceUpdater.new= takes only the source, and its keyword arguments. Reading
+  the feed is done by =GtfsReader::Feed=, and =SourceUpdater='s individual
+  steps are no longer public.
+- =FileRow#line_number= is the row's line in the file, counting the header as
+  line 1, rather than its index among the rows.
+- The report of which files and columns a feed has is logged at =DEBUG=
+  level, rather than =INFO=.
 - =Source#url= no longer loads files from the local filesystem. Use
   =Source#path= instead.
 - Remote feeds are streamed to disk rather than held in memory, and only the
   files named in the feed definition are extracted.
 - A failed download raises =GtfsReader::HttpError=. HTTPS, custom ports, query
   strings, and relative redirects are now supported.
-- Remote feeds are fetched by a =GtfsReader::Http= client, which
-  =SourceUpdater.new= accepts as its =http:= keyword argument. Any object with
-  the same =download= and =head= methods can be given instead, to use another
-  HTTP library.
+- Remote feeds are fetched by a =GtfsReader::Http= client, given by the =http=
+  setting. Any object with the same =download= and =head= methods can be used
+  instead, to use another HTTP library.
 - CSV files are read as UTF-8, and a leading byte order mark is ignored (it
   previously corrupted the name of the first column).
-- Rows given as arrays, and the =columns= given to =bulk= callbacks, are in the
-  order the columns appear in the file, rather than in the order of the feed
+- Rows given as arrays, and the =columns= of a batch, are in the order the
+  columns appear in the file, rather than in the order of the feed
   definition (required columns first).
 - The default feed definition marks as required only the files and columns
   the GTFS reference always requires. No longer required: =stops.txt=,
@@ -82,7 +138,6 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 - =FileDefinition#col=, =FeedDefinition#file=, =Column.new=,
   =FileDefinition.new=, and =FileReader.new= take keyword arguments, rather
   than a trailing options hash.
-- =GtfsReader::ParserContext= has moved to =GtfsReader::FileRow::ParserContext=.
 - The gem's license is now declared as =GPL-2.0-or-later=, matching the
   =LICENSE= file. Earlier releases declared =GPL-3.0=.
 - Packaging uses a hand-written gemspec and Bundler's gem tasks, instead of
@@ -93,6 +148,11 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 - The =activesupport= and =colorize= dependencies. GtfsReader no longer adds
   colour methods (like =String#red=) to =String=.
 - =GtfsReader::Version= and its =Bumper=. Use =GtfsReader::VERSION=.
+- =GtfsReader::Configuration#parameter= and =#block_parameter=,
+  =Config::Sources=, =FeedHandler=, =BulkFeedHandler=, their DSL classes, and
+  =GtfsReader::ParserContext=, which made up the old DSL.
+- The global =feed_definition= setting, which no source used.
+- =FileRow#defined_col?=.
 - The nonstandard =trip_long_name= column from the default definition of
   =trips.txt=. Define it in a custom feed definition if you need it.
 
@@ -106,9 +166,8 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 - =wheelchair_boarding= treated stops with an empty =parent_station= as child
   stops, and raised =NoMethodError= if =stops.txt= had no =parent_station=
   column.
-- A column parser which refers to a column defined in the feed definition, but
+- A column parser which reads a column defined in the feed definition, but
   missing from the file, now receives =nil= instead of raising =NoMethodError=.
-- Configuration parameters can now be set to =false=.
 - Parsed values of =nil= or =false= were re-parsed every time they were read.
 - Setting =Source#url= after =Source#path= (or vice versa) raised an error but
   still changed the source.

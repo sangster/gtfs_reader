@@ -1,68 +1,104 @@
 # frozen_string_literal: true
 
+require_relative 'config/source'
+require_relative 'http'
+require_relative 'source_updater'
+require_relative 'unique_value_check'
+
 module GtfsReader
-  # A collection of settings whose accessors are defined at runtime.
+  # The settings and {Config::Source sources} used to read GTFS feeds.
   #
-  # The global configuration, returned by {GtfsReader.config}, defines these
-  # settings:
-  #
-  # - +verbose+ [Boolean] log progress while updating sources (default: off)
-  # - +skip_parsing+ [Boolean] give handlers each column's raw +String+ value,
-  #   skipping the column parsers in the feed definition (default: off)
-  # - +return_hashes+ [Boolean] give handlers each row as a +Hash+ of column
-  #   names to values, rather than as an +Array+ of values (default: off)
-  # - +check_unique+ [false, :warn, :raise] check that values in columns
-  #   marked {Config::Column#unique? unique} are not repeated, before any rows
-  #   are given to handlers. +:warn+ logs each duplicate; +:raise+ raises
-  #   {DuplicateValueError}. This costs an extra read of the files with unique
-  #   columns, and memory for every value in those columns. (default: off)
-  # - +sources+ [Config::Sources] the GTFS feeds to read
-  # - +feed_definition+ [Config::FeedDefinition] a feed definition. Note that
-  #   each {Config::Source} has its own {Config::Source#feed_definition}, which
-  #   is the one used to read it.
+  # Most programs use a single configuration, {GtfsReader.config}, set up with
+  # {GtfsReader.configure}. Others can be created as needed.
   #
   # @example
-  #   GtfsReader.config do
-  #     verbose true          # set a parameter
-  #     verbose               # => true
-  #     sources { ... }       # configure a block parameter
+  #   config = GtfsReader::Configuration.new
+  #   config.verbose = true
+  #   config.source(:halifax) do |source|
+  #     source.url = 'https://example.com/halifax.zip'
+  #     source.on(:stops) { |stop| puts stop[:stop_name] }
   #   end
+  #   config.update(:halifax)
   class Configuration
-    # Creates simple configuration parameters which may be set by the user.
-    #
-    # Each parameter becomes a method which sets the parameter's value when
-    # called with an argument, and returns it when called without one.
-    #
-    # @param names [Array<Symbol>] the names of the parameters to create
-    # @return [void]
-    def parameter(*names)
-      names.each do |name|
-        ivar = :"@#{name}"
-        define_singleton_method(name) do |*values|
-          raise ArgumentError, "#{name} takes at most one argument" if values.size > 1
+    # @return [Boolean] if progress is logged while reading. Otherwise, only
+    #   warnings and errors are logged. Defaults to +false+.
+    attr_accessor :verbose
 
-          values.empty? ? instance_variable_get(ivar) : instance_variable_set(ivar, values.first)
-        end
+    # @return [false, :warn, :raise] whether to check that the values of
+    #   {Config::Column#unique? unique} columns are not repeated, before any
+    #   rows are given to handlers. Defaults to +false+. See
+    #   {UniqueValueCheck}.
+    attr_reader :check_unique
+
+    # @return [#download, #head] the HTTP client used to fetch remote feeds.
+    #   Defaults to an {Http}. See {SourceUpdater#initialize} for the methods
+    #   it must have.
+    attr_accessor :http
+
+    def initialize
+      @verbose = false
+      @check_unique = false
+      @http = Http.new
+      @sources = {}
+    end
+
+    # @param mode [false, :warn, :raise]
+    # @raise [ArgumentError] if +mode+ is invalid
+    def check_unique=(mode)
+      UniqueValueCheck.enabled?(mode)
+      @check_unique = mode || false
+    end
+
+    # Define a source, or change an existing one.
+    #
+    # @param name [Symbol] the name of the source
+    # @yieldparam source [Config::Source] the source, to configure
+    # @return [Config::Source] the source
+    def source(name)
+      source = @sources[name] ||= Config::Source.new(name)
+      yield source if block_given?
+      source
+    end
+
+    # @return [Hash{Symbol => Config::Source}] the sources, by name
+    def sources
+      @sources.dup.freeze
+    end
+
+    # Read a source, giving its files' rows to its handlers.
+    #
+    # @param name [Symbol] the name of the source
+    # @return [void]
+    # @raise [UnknownSourceError] if no source has the given name
+    # @raise (see SourceUpdater#update)
+    def update(name)
+      source = @sources.fetch(name) { raise UnknownSourceError, "No source named #{name.inspect}" }
+
+      if verbose
+        run_update(source)
+      else
+        Log.quiet { run_update(source) }
       end
     end
 
-    # Creates a configuration parameter whose value is an object, configured by
-    # passing a block to the parameter's method.
+    # Read every source, in the order they were defined.
     #
-    # The object is created lazily, the first time the method is called. Every
-    # call returns the same object, and any block given is +instance_exec+ed on
-    # it, with the object as the block's first argument.
-    #
-    # @param name [Symbol] the name of the parameter to create
-    # @param obj_class [Class] the class of the parameter's value
-    # @param init_args [Array] arguments for +obj_class.new+
     # @return [void]
-    def block_parameter(name, obj_class, *init_args)
-      obj = nil
-      define_singleton_method(name) do |*args, &block|
-        obj ||= obj_class.new(*init_args)
-        obj.instance_exec(obj, *args, &block) if block
-        obj
+    # @raise (see #update)
+    def update_all
+      @sources.each_key { |name| update(name) }
+    end
+
+    private
+
+    def run_update(source)
+      Log.info { Log.underline("Updating #{Log.color(source.name, :green)}") }
+      SourceUpdater.new(source, http:, check_unique:).update
+      Log.info { "Finished updating #{Log.color(source.name, :green)}" }
+    rescue SkipSourceError => e
+      Log.info do
+        message = e.message == e.class.name ? '' : ": #{e.message}"
+        "#{Log.color('Skipping', :red)} #{Log.color(source.name, :yellow)}#{message}"
       end
     end
   end

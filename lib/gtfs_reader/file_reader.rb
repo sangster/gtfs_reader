@@ -18,9 +18,11 @@ module GtfsReader
   # Only the columns in both the file and its definition are read. Other columns
   # are ignored.
   #
+  # Most users won't use this class directly; see {Feed#each}.
+  #
   # @example
-  #   File.open('stops.txt') do |io|
-  #     reader = FileReader.new(io, GtfsReader::Config::Defaults::FEED_DEFINITION.file(:stops))
+  #   File.open('stops.txt', 'r:bom|utf-8') do |io|
+  #     reader = GtfsReader::FileReader.new(io, GtfsReader.default_feed_definition[:stops])
   #     reader.each { |row| puts row[:stop_name] }
   #   end
   class FileReader
@@ -43,8 +45,8 @@ module GtfsReader
     #   in this file
     # @param parse [Boolean] if each value should be parsed by its column's
     #   {Config::Column#parser parser}
-    # @param validate [Boolean] if the file's headers should be checked, and
-    #   logged, against the definition
+    # @param validate [Boolean] if the file's headers should be checked
+    #   against the definition, logging the result at +DEBUG+ level
     # @param hash [Boolean] if rows should be returned as a +Hash+, rather
     #   than an +Array+
     # @param check_unique [false, :warn, :raise] whether to check, as rows
@@ -57,9 +59,8 @@ module GtfsReader
     def initialize(data, definition, parse: true, validate: false, hash: true, check_unique: false) # rubocop:disable Metrics/ParameterLists
       @csv = CSV.new(data, **CSV_OPTIONS)
       @definition = definition
-      @do_parse = parse
+      @parse = parse
       @return_hash = hash
-      @index = 0
 
       @csv_headers = @csv.shift&.headers || []
       @col_names = @csv_headers.select { |h| definition[h] }.uniq
@@ -78,6 +79,7 @@ module GtfsReader
     #   @yieldparam row [Hash, Array] the next row of the file, as a +Hash+ or
     #     +Array+, depending on the +hash+ option
     #   @return [void]
+    #   @raise [InvalidValueError] if a value can't be parsed
     # @overload each
     #   @return [Enumerator] an enumerator over the remaining rows
     # @see FileRow#to_hash
@@ -98,7 +100,7 @@ module GtfsReader
       row = @csv.shift or return
 
       @unique_check&.check(row, @csv.lineno)
-      FileRow.new(@index, @col_names, row, @definition, @do_parse).tap { @index += 1 }
+      FileRow.new(@csv.lineno, @col_names, row, @definition, parse: @parse)
     end
 
     private
@@ -125,10 +127,10 @@ module GtfsReader
     def log_columns(prefix, title, title_color, expected, found_color, missing_color) # rubocop:disable Metrics/ParameterLists
       return [] if expected.empty?
 
-      Log.info { "#{prefix} #{Log.color(title, title_color)}" }
+      Log.debug { "#{prefix} #{Log.color(title, title_color)}" }
       expected.map(&:name).reject do |name|
         found = @csv_headers.include?(name)
-        Log.info do
+        Log.debug do
           mark = found ? Log.color('✔', found_color) : Log.color('✘', missing_color)
           "#{prefix} #{name.to_s.rjust(column_width)} [#{mark}]"
         end

@@ -8,6 +8,11 @@ RSpec.describe GtfsReader::Config::FileDefinition do
   it { is_expected.to have_attributes(name: :stops, filename: 'stops.txt', required?: false) }
   it { is_expected.to have_attributes(columns: [], required_columns: [], optional_columns: [], unique_columns: []) }
 
+  it 'yields itself to a block' do
+    definition = described_class.new(:stops) { |file| file.col :stop_id }
+    expect(definition.column_names).to eq [:stop_id]
+  end
+
   context 'when required' do
     let(:opts) { { required: true } }
 
@@ -36,7 +41,39 @@ RSpec.describe GtfsReader::Config::FileDefinition do
     it "replaces an existing column's parser when given a block" do
       definition.col(:stop_id)
       definition.col(:stop_id, &:upcase)
-      expect(definition[:stop_id].parser.call('a')).to eq 'A'
+      expect(definition[:stop_id].parse('a', nil)).to eq 'A'
+    end
+  end
+
+  describe '#freeze' do
+    before { definition.col :stop_id }
+
+    it 'freezes its columns' do
+      expect(definition.freeze[:stop_id]).to be_frozen
+    end
+
+    it 'prevents columns being added' do
+      definition.freeze
+      expect { definition.col :stop_code }.to raise_error FrozenError, /stops.txt/
+    end
+  end
+
+  describe '#dup' do
+    subject(:copy) { definition.dup }
+
+    before { definition.col :stop_id }
+
+    it 'can be changed without changing the original' do
+      copy.col :stop_code
+      expect(definition.column_names).to eq [:stop_id]
+    end
+
+    it "copies the original's columns" do
+      expect(copy[:stop_id]).not_to be definition[:stop_id]
+    end
+
+    it 'is not frozen, when the original is' do
+      expect(definition.freeze.dup).not_to be_frozen
     end
   end
 
@@ -57,8 +94,8 @@ RSpec.describe GtfsReader::Config::FileDefinition do
     it { expect(definition.unique_columns.map(&:name)).to eq %i[b c] }
   end
 
-  describe '#output_map' do
-    subject(:parser) { definition.output_map({ bus: '3', ferry: '4' }, *default) }
+  describe '.output_map' do
+    subject(:parser) { described_class.output_map({ bus: '3', ferry: '4' }, *default) }
 
     let(:default) { [] }
 
@@ -75,9 +112,15 @@ RSpec.describe GtfsReader::Config::FileDefinition do
     end
 
     context 'with duplicate input values' do
-      subject(:parser) { definition.output_map(a: '1', b: '1') }
+      subject(:parser) { described_class.output_map(a: '1', b: '1') }
 
       it { expect { parser }.to raise_error GtfsReader::Config::FileDefinitionError, /Duplicate/ }
+    end
+  end
+
+  describe '#output_map' do
+    it 'is the same as the class method' do
+      expect(definition.output_map({ yes: '1' }, :no).call('0')).to eq :no
     end
   end
 end

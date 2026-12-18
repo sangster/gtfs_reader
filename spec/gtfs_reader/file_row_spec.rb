@@ -1,17 +1,17 @@
 # frozen_string_literal: true
 
 RSpec.describe GtfsReader::FileRow do
-  subject(:row) { described_class.new(7, headers, data, definition, do_parse) }
+  subject(:row) { described_class.new(7, headers, data, definition, parse:) }
 
   let(:headers) { %i[a b c] }
   let(:data) { { a: '1', b: '2', c: '3', extra: 'x' } }
-  let(:do_parse) { true }
+  let(:parse) { true }
   let(:definition) do
-    GtfsReader::Config::FileDefinition.new(:test).tap do |d|
-      d.col(:a, &:to_i)
-      d.col(:b) { |v| v.to_i + a }
-      d.col :c
-      d.col :d
+    GtfsReader::Config::FileDefinition.new(:test) do |file|
+      file.col(:a, &:to_i)
+      file.col(:b) { |v, r| v.to_i + r[:a] }
+      file.col :c
+      file.col :d
     end
   end
 
@@ -29,6 +29,11 @@ RSpec.describe GtfsReader::FileRow do
       expect(row[:extra]).to eq 'x'
     end
 
+    it 'gives nil for a defined column missing from the file' do
+      definition.col(:c) { |_, r| r[:d].inspect }
+      expect(row[:c]).to eq 'nil'
+    end
+
     it 'parses each column only once' do
       calls = 0
       definition.col(:c) { |v| (calls += 1) && v }
@@ -44,59 +49,49 @@ RSpec.describe GtfsReader::FileRow do
     end
 
     context 'when parsing is disabled' do
-      let(:do_parse) { false }
+      let(:parse) { false }
 
       it { expect(row[:a]).to eq '1' }
       it { expect(row[:b]).to eq '2' }
     end
-  end
 
-  describe 'parser context' do
-    it 'gives nil for a defined column missing from the file' do
-      definition.col(:c) { d.inspect }
-      expect(row[:c]).to eq 'nil'
+    context 'when a parser refers to its own column' do
+      before { definition.col(:a) { |_, r| r[:a] } }
+
+      it { expect { row[:a] }.to raise_error GtfsReader::ParserRecursionError, /a -> a/ }
     end
 
-    it 'raises NoMethodError for an undefined column' do
-      definition.col(:c) { not_a_column(1) }
-      expect { row[:c] }.to raise_error NoMethodError, /not_a_column/
+    context 'when parsers refer to each other' do
+      before { definition.col(:a) { |_, r| r[:b] } }
+
+      it { expect { row[:b] }.to raise_error GtfsReader::ParserRecursionError, /b -> a -> b/ }
+
+      it 'can parse the row again after the error' do
+        expect { row[:b] }.to raise_error GtfsReader::ParserRecursionError
+        expect(row[:c]).to eq '3'
+      end
     end
 
-    it 'raises NameError for an undefined column referenced as a bare name' do
-      definition.col(:c) { not_a_column }
-      expect { row[:c] }.to raise_error NameError, /not_a_column/
-    end
+    context 'when a parser raises InvalidValueError' do
+      before { definition.col(:c, &GtfsReader::Config::Types::DATE) }
 
-    it 'responds to defined columns' do
-      definition.col(:c) { [respond_to?(:a), respond_to?(:d), respond_to?(:nope)] }
-      expect(row[:c]).to eq [true, true, false]
-    end
+      it 'says where the value is' do
+        expect { row[:c] }.to raise_error(GtfsReader::InvalidValueError) do |error|
+          expect(error).to have_attributes(filename: 'test.txt', column: :c, line: 7)
+          expect(error.message).to eq 'test.txt: invalid c on line 7: "3" is not a YYYYMMDD date'
+        end
+      end
 
-    it 'raises ParserRecursionError when a parser refers to its own column' do
-      definition.col(:a) { a }
-      expect { row[:a] }.to raise_error GtfsReader::ParserRecursionError, /a -> a/
-    end
-
-    it 'raises ParserRecursionError when parsers refer to each other' do
-      definition.col(:a) { b }
-      expect { row[:b] }.to raise_error GtfsReader::ParserRecursionError, /b -> a -> b/
-    end
-
-    it 'can parse the row again after a recursion error' do
-      definition.col(:a) { b }
-      expect { row[:b] }.to raise_error GtfsReader::ParserRecursionError
-      expect(row[:c]).to eq '3'
+      it 'says where the value is when read through another column' do
+        definition.col(:a) { |_, r| r[:c] }
+        expect { row[:a] }.to raise_error(GtfsReader::InvalidValueError) { |e| expect(e.column).to eq :c }
+      end
     end
   end
 
   describe '#col?' do
     it { expect(row.col?(:a)).to be true }
     it { expect(row.col?(:d)).to be false }
-  end
-
-  describe '#defined_col?' do
-    it { expect(row.defined_col?(:d)).to be true }
-    it { expect(row.defined_col?(:extra)).to be false }
   end
 
   describe '#raw' do

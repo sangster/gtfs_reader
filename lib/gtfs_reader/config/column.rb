@@ -5,7 +5,10 @@ module GtfsReader
     # Defines a single column in a {FileDefinition file}.
     class Column
       # A "parser" which simply returns its input. Used by default.
-      IDENTITY_PARSER = ->(arg) { arg }
+      IDENTITY_PARSER = ->(value, _row) { value }
+
+      # How +Symbol#to_proc+ procs (like +&:to_i+) describe their parameters.
+      SYMBOL_PROC_PARAMETERS = [[:req], [:rest]].freeze
 
       # @return [Symbol] the name of the column, as it appears in the file's
       #   header row
@@ -13,6 +16,9 @@ module GtfsReader
 
       # @return [Hash] the options this column was defined with
       attr_reader :options
+
+      # @return [Proc] the parser, which takes a raw value and its row
+      attr_reader :parser
 
       # @param name [Symbol] the name of the column
       # @param opts [Hash] options describing the column. Options other than
@@ -23,29 +29,35 @@ module GtfsReader
       # @option opts [Boolean] :unique (false) if values in this column are
       #   expected to be unique among all rows in the file. This is only
       #   checked if the +check_unique+ setting is enabled.
-      # @yield (see #parser)
-      # @yieldparam (see #parser)
+      # @yieldparam value [String, nil] the column's raw value in a row
+      # @yieldparam row [FileRow] the row
+      # @yieldreturn [Object] the parsed value
       def initialize(name, **opts, &parser)
         @name = name
         @options = { required: false, unique: false }.merge(opts)
-        @parser = parser || IDENTITY_PARSER
+        self.parser = parser || IDENTITY_PARSER
       end
 
-      # Get, or replace, the parser used to convert this column's raw values.
+      # Replace the parser used to convert this column's raw values.
       #
-      # The parser is +instance_exec+ed in the context of a
-      # {FileRow::ParserContext}, so it can refer to the (parsed) values of
-      # other columns in the same row by calling them as methods.
+      # The parser is given the raw value and its {FileRow}, so it can refer
+      # to the (parsed) values of other columns in the same row. A lambda
+      # which takes only one argument, like +&:to_sym+ or one of {Types}, is
+      # given only the value.
       #
       # @example
-      #   col(:fare) { |value| currency == 'USD' ? value.to_f : value }
+      #   file.col(:fare) { |value, row| row[:currency] == 'USD' ? value.to_f : value }
       #
-      # @yieldparam value [String, nil] the column's raw value in a row
-      # @yieldreturn [Object] the parsed value
-      # @return [Proc] the parser
-      def parser(&block)
-        @parser = block if block
-        @parser
+      # @param parser [Proc] the new parser
+      def parser=(parser)
+        @parser = one_argument?(parser) ? ->(value, _row) { parser.call(value) } : parser
+      end
+
+      # @param value [String, nil] a raw value of this column
+      # @param row [FileRow] the row containing the value
+      # @return [Object] the parsed value
+      def parse(value, row)
+        parser.call(value, row)
       end
 
       # @return [Boolean] if this column is required to appear in the file
@@ -66,6 +78,13 @@ module GtfsReader
         parser != IDENTITY_PARSER
       end
 
+      # Freeze this column and its options.
+      # @return [self]
+      def freeze
+        options.freeze
+        super
+      end
+
       # @return [String] a description of this column, like
       #   +"[stop_id: required, unique]"+
       def to_s
@@ -79,6 +98,22 @@ module GtfsReader
         flags << 'has_parser' if parser?
 
         flags.empty? ? "[#{name}]" : "[#{name}: #{flags.join(', ')}]"
+      end
+
+      private
+
+      # Copy the options too, so the copy can be changed independently.
+      def initialize_copy(source)
+        super
+        @options = source.options.dup
+      end
+
+      # Lambdas which take exactly one argument are given only the value. So
+      # are +Symbol#to_proc+ procs, which would otherwise pass the row on as
+      # an argument to the method. Other procs ignore arguments they don't
+      # take.
+      def one_argument?(parser)
+        parser.lambda? && (parser.arity == 1 || parser.parameters == SYMBOL_PROC_PARAMETERS)
       end
     end
   end

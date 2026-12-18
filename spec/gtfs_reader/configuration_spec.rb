@@ -3,53 +3,93 @@
 RSpec.describe GtfsReader::Configuration do
   subject(:config) { described_class.new }
 
-  describe '#parameter' do
-    before { config.parameter :color, :size }
+  it { is_expected.to have_attributes(verbose: false, check_unique: false, sources: {}) }
+  it { expect(config.http).to be_a GtfsReader::Http }
 
-    it { expect(config.color).to be_nil }
-    it { expect { config.color 'red' }.to change(config, :color).from(nil).to('red') }
-
-    it 'returns the new value when set' do
-      expect(config.size(3)).to eq 3
+  describe '#check_unique=' do
+    %i[warn raise].each do |mode|
+      it "accepts #{mode.inspect}" do
+        expect { config.check_unique = mode }.to change(config, :check_unique).to(mode)
+      end
     end
 
-    it 'can be set to false' do
-      config.color true
-      expect { config.color false }.to change(config, :color).from(true).to(false)
+    it 'treats nil as false' do
+      config.check_unique = :warn
+      expect { config.check_unique = nil }.to change(config, :check_unique).to(false)
     end
 
-    it 'can be set to nil' do
-      config.color true
-      expect { config.color nil }.to change(config, :color).to(nil)
+    it { expect { config.check_unique = true }.to raise_error ArgumentError, /check_unique must be/ }
+  end
+
+  describe '#source' do
+    it 'creates a source' do
+      expect(config.source(:city)).to be_a(GtfsReader::Config::Source).and have_attributes(name: :city)
     end
 
-    it { expect { config.color 1, 2 }.to raise_error ArgumentError }
+    it 'yields the source' do
+      expect { |b| config.source(:city, &b) }.to yield_with_args(config.source(:city))
+    end
 
-    it 'is set on this instance only' do
-      expect(described_class.new).not_to respond_to(:color)
+    it 'returns the existing source when called again' do
+      source = config.source(:city)
+      expect(config.source(:city)).to be source
     end
   end
 
-  describe '#block_parameter' do
-    before { config.block_parameter :section, Struct.new(:value, :extra), 'initial' }
-
-    it 'creates the object lazily, with the given arguments' do
-      expect(config.section.value).to eq 'initial'
+  describe '#sources' do
+    before do
+      config.source(:b)
+      config.source(:a)
     end
 
-    it 'returns the same object every time' do
-      section = config.section
-      expect(config.section).to be section
+    it { expect(config.sources.keys).to eq %i[b a] }
+
+    it 'cannot be changed' do
+      expect { config.sources[:c] = nil }.to raise_error FrozenError
+    end
+  end
+
+  describe '#update' do
+    it { expect { config.update(:nope) }.to raise_error GtfsReader::UnknownSourceError, 'No source named :nope' }
+
+    context 'with a source' do
+      let(:updater) { instance_double(GtfsReader::SourceUpdater, update: nil) }
+      let(:http) { GtfsReader::Http.new }
+
+      before do
+        config.http = http
+        config.check_unique = :warn
+        config.source(:city) { |source| source.path = '/feed.zip' }
+        allow(GtfsReader::SourceUpdater).to receive(:new).and_return(updater)
+      end
+
+      it 'updates the source with the configured settings' do
+        config.update(:city)
+        expect(GtfsReader::SourceUpdater).to have_received(:new).with(config.source(:city), http:, check_unique: :warn)
+      end
+
+      it 'logs a skipped source, and carries on' do
+        allow(updater).to receive(:update).and_raise(GtfsReader::SkipSourceError, 'seen it')
+        config.verbose = true
+        config.update(:city)
+        expect(log_output.string).to include 'Skipping city: seen it'
+      end
+    end
+  end
+
+  describe '#update_all' do
+    let(:updater) { instance_double(GtfsReader::SourceUpdater, update: nil) }
+
+    before do
+      config.source(:a) { |source| source.path = '/a.zip' }
+      config.source(:b) { |source| source.path = '/b.zip' }
+      allow(GtfsReader::SourceUpdater).to receive(:new).and_return(updater)
     end
 
-    it 'evaluates the block on the object' do
-      config.section { self.value = 'changed' }
-      expect(config.section.value).to eq 'changed'
-    end
-
-    it 'yields the object and any arguments to the block' do
-      config.section(:arg) { |obj, arg| obj.extra = arg }
-      expect(config.section.extra).to eq :arg
+    it 'updates every source, in order' do
+      config.update_all
+      expect(GtfsReader::SourceUpdater).to have_received(:new).with(config.source(:a), any_args).ordered
+      expect(GtfsReader::SourceUpdater).to have_received(:new).with(config.source(:b), any_args).ordered
     end
   end
 end

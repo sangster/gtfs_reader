@@ -5,7 +5,7 @@ RSpec.describe 'GtfsReader::Config::Defaults::FEED_DEFINITION' do
 
   # Parse a single CSV row using the default definition of the given file.
   def parse(file, csv)
-    GtfsReader::FileReader.new(csv, feed.file(file)).first
+    GtfsReader::FileReader.new(csv, feed[file]).first
   end
 
   it 'defines every CSV file in the GTFS reference' do
@@ -16,6 +16,12 @@ RSpec.describe 'GtfsReader::Config::Defaults::FEED_DEFINITION' do
       location_group_stops booking_rules notices notice_assignments trip_segments translations feed_info
       attributions licenses
     ]
+  end
+
+  it { is_expected.to be_frozen }
+
+  it 'is frozen throughout' do
+    expect([feed[:stops], feed[:stops][:stop_id]]).to all be_frozen
   end
 
   it 'requires only the files the reference always requires' do
@@ -48,15 +54,15 @@ RSpec.describe 'GtfsReader::Config::Defaults::FEED_DEFINITION' do
   end
 
   it 'does not define the nonstandard trip_long_name column' do
-    expect(feed.file(:trips)[:trip_long_name]).to be_nil
+    expect(feed[:trips][:trip_long_name]).to be_nil
   end
 
   it 'treats calendar.txt as optional, since calendar_dates.txt may be used instead' do
-    expect(feed.file(:calendar)).not_to be_required
+    expect(feed[:calendar]).not_to be_required
   end
 
   it 'treats route names as optional, since either may be given' do
-    expect(feed.file(:routes).required_columns.map(&:name)).to eq %i[route_id route_type]
+    expect(feed[:routes].required_columns.map(&:name)).to eq %i[route_id route_type]
   end
 
   describe 'stops.txt' do
@@ -208,6 +214,40 @@ RSpec.describe 'GtfsReader::Config::Defaults::FEED_DEFINITION' do
     it 'parses the role columns' do
       row = parse(:attributions, "is_producer,is_operator,is_authority\n1,0,")
       expect(row).to eq(is_producer: :yes, is_operator: :no, is_authority: :no)
+    end
+  end
+
+  describe 'typed values' do
+    it 'parses integers' do
+      row = parse(:stop_times, "stop_sequence,trip_id\n12,a")
+      expect(row[:stop_sequence]).to eq 12
+    end
+
+    it 'parses floats' do
+      row = parse(:stops, "stop_lat,stop_lon\n44.6488,-63.5752")
+      expect(row).to eq(stop_lat: 44.6488, stop_lon: -63.5752)
+    end
+
+    it 'parses currency amounts as BigDecimal' do
+      expect(parse(:fare_attributes, "price\n2.75")[:price]).to eq BigDecimal('2.75')
+    end
+
+    it 'parses dates' do
+      expect(parse(:calendar_dates, "date\n20260427")[:date]).to eq Date.new(2026, 4, 27)
+    end
+
+    it 'parses times, including those past midnight' do
+      row = parse(:stop_times, "arrival_time,departure_time\n8:05:00,25:30:00")
+      expect([row[:arrival_time].to_s, row[:departure_time].to_s]).to eq %w[08:05:00 25:30:00]
+    end
+
+    it 'parses empty values as nil' do
+      expect(parse(:stops, "stop_lat,stop_id\n,a")[:stop_lat]).to be_nil
+    end
+
+    it 'raises InvalidValueError for an invalid value' do
+      expect { parse(:stops, "stop_lat\nnorth") }
+        .to raise_error GtfsReader::InvalidValueError, 'stops.txt: invalid stop_lat on line 2: "north" is not a number'
     end
   end
 end
