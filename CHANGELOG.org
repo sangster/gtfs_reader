@@ -9,7 +9,7 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
 
 * [[https://github.com/sangster/gtfs_reader/compare/v4.1.0...v5.0.0][5.0.0]]
 ** Added
-- Support for Ruby 3.2 through 4.0.
+- Support for Ruby 3.3 through 4.0.
 - =GtfsReader.open= and =GtfsReader::Feed=, to read a feed without
   configuring a source. =Feed#each= yields a file's rows, or returns an
   =Enumerator= of them, and =Feed#validate= checks the feed's required files
@@ -144,7 +144,8 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
   Juwelier.
 
 ** Removed
-- Support for Ruby 2 and Ruby 3.0–3.1.
+- Support for Ruby 2 and Ruby 3.0–3.2. Ruby 3.2 reached its end of life in
+  March 2026.
 - The =activesupport= and =colorize= dependencies. GtfsReader no longer adds
   colour methods (like =String#red=) to =String=.
 - =GtfsReader::Version= and its =Bumper=. Use =GtfsReader::VERSION=.

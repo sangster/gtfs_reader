@@ -17,7 +17,7 @@ Gem::Specification.new do |spec|
   DESC
   spec.homepage = 'https://github.com/sangster/gtfs_reader'
   spec.license = 'GPL-2.0-or-later'
-  spec.required_ruby_version = '>= 3.2'
+  spec.required_ruby_version = '>= 3.3'
 
   spec.metadata = {
     'homepage_uri' => spec.homepage,

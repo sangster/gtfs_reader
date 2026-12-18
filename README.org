@@ -43,7 +43,7 @@ companion Rails engine, [[https://github.com/sangster/gtfs_engine][gtfs_engine]]
 
 * Installation
 
-GTFS Reader requires Ruby 3.2 or newer, up to and including Ruby 4.
+GTFS Reader requires Ruby 3.3 or newer, up to and including Ruby 4.
 
 Add it to your =Gemfile=:
 
@@ -501,7 +501,7 @@ you enter the directory:
 #+end_src
 
 Gems are installed into the project directory (=.bundle/=), isolated from the
-rest of your system. Without Nix, any Ruby 3.2+ and Bundler will do.
+rest of your system. Without Nix, any Ruby 3.3+ and Bundler will do.
 
 Useful tasks:
 
