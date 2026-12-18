@@ -50,6 +50,10 @@ and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Vers
   files named in the feed definition are extracted.
 - A failed download raises =GtfsReader::HttpError=. HTTPS, custom ports, query
   strings, and relative redirects are now supported.
+- Remote feeds are fetched by a =GtfsReader::Http= client, which
+  =SourceUpdater.new= accepts as its =http:= keyword argument. Any object with
+  the same =download= and =head= methods can be given instead, to use another
+  HTTP library.
 - CSV files are read as UTF-8, and a leading byte order mark is ignored (it
   previously corrupted the name of the first column).
 - Rows given as arrays, and the =columns= given to =bulk= callbacks, are in the

@@ -27,11 +27,23 @@ module GtfsReader
     #   parser. Otherwise, handlers receive raw +String+ values.
     # @param hash [Boolean] if rows should be given to handlers as a +Hash+,
     #   rather than an +Array+
-    def initialize(name, source, parse: true, hash: false)
+    # @param http [#download, #head] the HTTP client used to fetch remote
+    #   feeds. To use another HTTP library, give an object which implements
+    #   the same two methods as {Http}:
+    #
+    #   - +download(url, io)+ writes the body of +url+ to +io+.
+    #   - +head(url)+ sends a +HEAD+ request to +url+, and returns an object
+    #     whose +#[]+ gives the value of a response header, by its lowercase
+    #     name, or +nil+ if it is absent.
+    #
+    #   Both should follow redirects, and raise {HttpError} if the request
+    #   fails.
+    def initialize(name, source, parse: true, hash: false, http: Http.new)
       @name = name
       @source = source
       @parse = parse
       @hash = hash
+      @http = http
       @extracted = {}
       @found_files = []
     end
@@ -146,7 +158,7 @@ module GtfsReader
       raise Config::SourceDefinitionError, "Source #{name} must specify a path or url" unless @source.url
 
       File.join(tmpdir, 'feed.zip').tap do |path|
-        File.open(path, 'wb') { |io| Http.download(@source.url, io) }
+        File.open(path, 'wb') { |io| @http.download(@source.url, io) }
       end
     end
 
@@ -219,8 +231,8 @@ module GtfsReader
     # 3. +Content-Length+ (different feeds of the same size will look the same)
     # 4. the current time (every feed will look different)
     def fetch_data_set_identifier_from_url
-      response = Http.head(@source.url)
-      return response['etag'] if response.key?('etag')
+      response = @http.head(@source.url)
+      etag = response['etag'] and return etag
 
       Log.warn { "No ETag supplied with: #{@source.url}" }
       response['last-modified'] || response['content-length'] || Time.now.to_s

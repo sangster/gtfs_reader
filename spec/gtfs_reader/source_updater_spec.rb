@@ -145,6 +145,38 @@ RSpec.describe GtfsReader::SourceUpdater do
     end
   end
 
+  context 'with an injected HTTP client' do
+    subject(:updater) { described_class.new(:remote, source, http:) }
+
+    let(:http) do
+      zip = File.binread(sample_feed_zip)
+      Class.new do
+        define_method(:download) { |_url, io| io.write(zip) }
+        define_method(:head) { |_url| { 'etag' => '"from-custom-client"' } }
+      end.new
+    end
+    let(:source) do
+      collected = rows
+      GtfsReader::Config::Source.new(:remote).tap do |src|
+        src.url('https://example.com/feed.zip')
+        src.before { |id| collected[:ids] << id }
+        src.handlers { agency { |row| collected[:agency] << row } }
+      end
+    end
+
+    it 'uses it to fetch the feed, instead of the default client' do
+      updater.update
+      expect(rows[:ids]).to eq ['"from-custom-client"']
+      expect(rows[:agency].size).to eq 1
+    end
+
+    it 'needs only #[] on the HEAD response' do
+      allow(http).to receive(:head).and_return({ 'last-modified' => 'yesterday' })
+      updater.before_callbacks
+      expect(rows[:ids]).to eq ['yesterday']
+    end
+  end
+
   context 'with a source without a path or url' do
     let(:source) { GtfsReader::Config::Source.new(:nowhere) }
 

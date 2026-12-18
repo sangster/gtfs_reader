@@ -14,3 +14,7 @@
 /.rspec_status
 /.idea/
 .ruby-version
+
+# Editor files
+.#*
+*~
